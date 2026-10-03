@@ -4,14 +4,16 @@
 #include <string.h>
 
 static D3DPRESENT_PARAMETERS
-    g_pp9; // 设备创建时的 pp9 副本(与 CreateDevice 完全一致 → Reset 必成功)
+    g_pp9; // 设备创建时的 pp9 副本(与 CreateDevice 完全一致 → 重建复用同一配置)
 static HRESULT(WINAPI* real_reset)(
-    IDirect3DDevice9*, D3DPRESENT_PARAMETERS*) = nullptr; // 原始 D3D9 Reset(vt[16], 覆盖前保存)
+    IDirect3DDevice9*, D3DPRESENT_PARAMETERS*) = nullptr; // 原始 D3D9 Reset(vt[16], 覆盖前保存;
+                                                          // 仅作卸载还原用, 永不调用 —— 见 ResetDevice)
 static UINT g_adapter = 0;
 static D3DDEVTYPE g_devtype = D3DDEVTYPE_HAL;
 static HWND g_focuswin = nullptr;
 static DWORD g_bf = 0;
-static ULONGLONG g_last_recreate = 0;
+static ULONGLONG g_last_fail = 0; // 上次重建失败时刻: 失败冷却锚点(UAC 安全桌面期创建必败, 节流)
+static ULONGLONG g_last_ok = 0;   // 上次重建成功时刻: 成功粘滞窗口锚点
 static const ULONGLONG RECREATE_COOLDOWN_MS = 2000;
 // 注: 不保存旧 IDirect3D9 复用 —— 适配器状态也可能损坏, 重建时连同 D3D 对象一起新建。
 
@@ -20,6 +22,7 @@ static const ULONGLONG RECREATE_COOLDOWN_MS = 2000;
 static IDirect3DDevice9* t_pub_dev = nullptr;
 static IDirect3D9* t_pub_d3d9 = nullptr;
 static IDirect3DDevice9* recovery_get_runner_device(void) { return t_pub_dev; }
+static IDirect3D9* recovery_get_runner_d3d9(void) { return t_pub_d3d9; }
 static void recovery_publish_runner_device(IDirect3DDevice9* dev, IDirect3D9* d3d9)
 {
     t_pub_dev = dev;
@@ -30,6 +33,10 @@ static void recovery_publish_runner_device(IDirect3DDevice9* dev, IDirect3D9* d3
 static IDirect3DDevice9* recovery_get_runner_device(void)
 {
     return *(IDirect3DDevice9**)0x58d388;
+}
+static IDirect3D9* recovery_get_runner_d3d9(void)
+{
+    return *(IDirect3D9**)0x58d38C;
 }
 static void recovery_publish_runner_device(IDirect3DDevice9* dev, IDirect3D9* d3d9)
 {
@@ -54,8 +61,8 @@ void gmdx9_recovery_on_device_created(IDirect3DDevice9* dev,
         DWORD oldp;
         if (!real_reset)
         {
-            // 必须在覆盖前从 vt[16] 取真 Reset(2026-08-16 曾误按 D3D8 布局从 vt[14] 取,
-            // 实际存成 GetSwapChain → 真 Reset 从未执行、一切失败都落到整设备重建)。
+            // 必须在覆盖前从 vt[16] 取真 Reset: D3D8 布局的 vt[14] 是 GetSwapChain,
+            // 取错槽会让 Reset 钩子从未生效(一切失败都落到整设备重建)。
             real_reset = (HRESULT(WINAPI*)(IDirect3DDevice9*,
                 D3DPRESENT_PARAMETERS*))vt[16];
             if (VirtualProtect(&vt[16], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldp))
@@ -70,43 +77,54 @@ void gmdx9_recovery_on_device_created(IDirect3DDevice9* dev,
     }
 }
 
-static HRESULT gmdx9_recreate_device(void); // 定义在文件后部; 仅 Reset 硬崩溃(SEH)时兜底调用
+static HRESULT gmdx9_recreate_device(void); // 定义在文件后部; ResetDevice 兜底调用
+
+// ============ ResetDevice: 一律整设备重建 ============
+// 不调用真 Reset: D3D8 语义移植+槽位改道环境下, d3d9 真 Reset 内部必进断言路径
+// —— [dev+0x2ab8]==0(D3D9 状态块机制在纯 D3D8 用法下从未初始化)→ 断言打印后
+// 进错误处理区 → 内部寄存器被改写(EBX 变成栈上的 pp 指针)→ 读野指针硬崩溃,
+// 与调用侧无关(调用约定/参数/入口寄存器均已验证正确)。
+// 整设备重建语义更重但结果等价(Reset 的目的就是把设备恢复可用)。
 
 HRESULT WINAPI ResetDevice(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pParams)
 {
-    (void)pParams;
+    (void)pParams; // runner 的 pp 是 D3D8 布局(缺 MultiSampleQuality, 字段错位)不可直读;
+                   // GM8 不做中途改分辨率, 重建统一用创建时的 g_pp9。
     if (!real_reset)
         return S_OK; // 钩子未安装: 维持 no-op
-
-    HRESULT tcl = dev->TestCooperativeLevel();
-    if (tcl == D3DERR_DEVICELOST)
-        return D3DERR_DEVICELOST;
     if (!IsWindow(g_pp9.hDeviceWindow))
-        return D3DERR_DEVICELOST; // 创建时窗口已失效 → 无法安全 Reset, 等下帧
+        return D3DERR_DEVICELOST; // 创建时窗口已失效 → 无法安全重建, 等下帧
 
-    // [2026-09-14] Reset 前回调: D3D9 要求 Reset 时进程内无未释放的 DEFAULT 池资源
-    // (否则 INVALIDCALL, 设备永久卡死) —— 外部 DLL(GMGraphic)的 DEFAULT 资源必须
-    // 先释放。pre 幂等: Reset 失败后 runner 每帧重试, 已释放即空操作; 失败不调 post。
-    gmdx9_fire_reset_pre();
+    ULONGLONG now = GetTickCount64();
 
-    __try
+    // 成功粘滞: display_set_size 流程会背靠背调 Reset 两次(相隔 <2s)。第一次触发
+    // 整设备重建成功后, 第二次若因冷却回报 DEVICELOST, runner 判定模式切换失败
+    // → 画面定格不恢复、表面每帧重建-失效循环。设备刚重建成功时 Reset 语义
+    // ("设备恢复可用")已满足 → 直接 D3D_OK。
+    if (g_last_ok && now - g_last_ok < RECREATE_COOLDOWN_MS)
     {
-        HRESULT hr = real_reset(dev, &g_pp9);
-        if (SUCCEEDED(hr))
+        return D3D_OK;
+    }
+
+    // 健康快速路径: TCL==OK 说明设备当前可用, 无需重建(整设备重建会连带全部表面
+    // 消亡, 白付一帧闪烁)。注意不可反向依赖: 本环境 TCL 可能恒报 DEVICELOST 而
+    // CreateDevice 实际可行, 非 OK 一律落到重建。
+    if (dev && dev != (IDirect3DDevice9*)-1)
+    {
+        __try
         {
-            // [2026-09-14 修复③] Reset 后设备状态回到出厂默认 —— 影子表全量重播,
-            // 否则账面停留在 Reset 前的旧值, 后续读账全部失真。
-            shadow::seed_from_device(dev);
-            gmdx9_fire_reset_post(false);   // 同设备 Reset: 仅 DEFAULT 资源需重建
+            if (dev->TestCooperativeLevel() == D3D_OK)
+            {
+                return D3D_OK;
+            }
         }
-        return hr;
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        // 真 Reset 内部硬崩溃：整体重建兜底(post(recreated=true) 在重建成功后触发)
-        gmdx9_recreate_device();
-        return D3DERR_DEVICELOST;
-    }
+
+    HRESULT hr = gmdx9_recreate_device();
+    return SUCCEEDED(hr) ? D3D_OK : D3DERR_DEVICELOST;
 }
 
 void gm80_restore_reset_hook(void)
@@ -150,49 +168,187 @@ static void gmdx9_install_device_hooks(IDirect3DDevice9* dev)
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
     }
-    // [2026-09-14] 重建设备同样要装 SetTexture 白像素 + flush 钩子组
+    // 重建设备同样要装 SetTexture 白像素 + flush 钩子组
     // (原先重建路径无钩, 白像素兜底静默失效; 现与 CreateDevice 共用安装器)。
     gmdx9_install_render_hooks(dev);
+}
+
+// CreateDevice 在短期工作线程执行: 游戏主线程的重建 CreateDevice 在设备丢失后
+// 会被 d3d9 永久拒绝(E_FAIL → D3DERR_DEVICELOST, 恢复桌面/释放重试均无效),
+// 全新线程状态则可行; 主线程阻塞等结果, 发布/钩子/放旧等全部状态变更仍留在
+// 主线程(不与 GMGraphic 的主线程假设竞争)。
+// 游戏进程内 d3d9 的进程级全局状态会被渐进毒化(反复失败尝试所致, 连
+// Direct3DCreate9 都 AV)。兜底: 把 d3d9.dll 复制成别名再 LoadLibrary —— 独立
+// 模块 = 独立全局状态, 绕开被毒化的原实例; 其上创建的设备接口自洽, 与原模块无交叉。
+
+// d3d9 别名副本加载(惰性, 一次): 独立全局状态绕开被毒化的原 d3d9 实例
+static HMODULE g_d3d9_fallback = nullptr;
+static IDirect3D9* (WINAPI* g_d3d9_fallback_create)(UINT) = nullptr;
+
+static bool rec_ensure_d3d9_fallback(void)
+{
+    if (g_d3d9_fallback_create)
+        return true;
+    __try
+    {
+        char exe[MAX_PATH];
+        if (!GetModuleFileNameA(nullptr, exe, MAX_PATH))
+            return false;
+        char* end = exe + strlen(exe);
+        while (end > exe && end[-1] != '\\' && end[-1] != '/')
+            --end;
+        *end = 0;
+        char dst[MAX_PATH];
+        snprintf(dst, sizeof(dst), "%sd3d9_gmdx9_fallback.dll", exe);
+        char src[MAX_PATH];
+        UINT n = GetSystemDirectoryA(src, MAX_PATH);
+        if (!n || n + 16 >= MAX_PATH)
+            return false;
+        strcat_s(src, "\\d3d9.dll");
+        if (!CopyFileA(src, dst, FALSE) && GetLastError() != ERROR_FILE_EXISTS &&
+            GetLastError() != ERROR_ALREADY_EXISTS)
+            return false;
+        HMODULE mod = LoadLibraryA(dst);
+        if (!mod)
+            return false;
+        g_d3d9_fallback = mod;
+        g_d3d9_fallback_create =
+            (IDirect3D9 * (WINAPI*)(UINT))GetProcAddress(mod, "Direct3DCreate9");
+        return g_d3d9_fallback_create != nullptr;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+struct RecreateJob
+{
+    HRESULT hr;
+    IDirect3D9* d3d9;
+    IDirect3DDevice9* dev;
+};
+
+static DWORD WINAPI recreate_worker(LPVOID param)
+{
+    RecreateJob* job = (RecreateJob*)param;
+    job->hr = E_FAIL;
+    job->d3d9 = nullptr;
+    job->dev = nullptr;
+    __try
+    {
+        typedef IDirect3D9*(WINAPI* Direct3DCreate9_t)(UINT);
+        HMODULE d3d9dll = GetModuleHandleA("d3d9.dll");
+        Direct3DCreate9_t create9 =
+            (Direct3DCreate9_t)GetProcAddress(d3d9dll, "Direct3DCreate9");
+        IDirect3D9* nd3d9 = create9 ? create9(D3D_SDK_VERSION) : nullptr;
+        if (!nd3d9)
+            return 0;
+        IDirect3DDevice9* nd = nullptr;
+        job->hr = nd3d9->CreateDevice(
+            g_adapter, g_devtype, g_focuswin, g_bf, &g_pp9, &nd);
+        if (SUCCEEDED(job->hr))
+        {
+            job->d3d9 = nd3d9;
+            job->dev = nd;
+            return 0;
+        }
+        nd3d9->Release();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        // 原实例中毒: Direct3DCreate9/CreateDevice 崩溃 → 落到别名副本兜底
+        job->hr = E_FAIL;
+        job->d3d9 = nullptr;
+        job->dev = nullptr;
+    }
+    // 别名副本兜底: 独立全局状态, 不受原实例毒化影响
+    if (rec_ensure_d3d9_fallback())
+    {
+        __try
+        {
+            IDirect3D9* nd3d9 = g_d3d9_fallback_create(D3D_SDK_VERSION);
+            if (nd3d9)
+            {
+                IDirect3DDevice9* nd = nullptr;
+                job->hr = nd3d9->CreateDevice(
+                    g_adapter, g_devtype, g_focuswin, g_bf, &g_pp9, &nd);
+                if (SUCCEEDED(job->hr))
+                {
+                    job->d3d9 = nd3d9;
+                    job->dev = nd;
+                }
+                else
+                {
+                    nd3d9->Release();
+                }
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            job->hr = E_FAIL;
+            job->d3d9 = nullptr;
+            job->dev = nullptr;
+        }
+    }
+    return 0;
 }
 
 static HRESULT gmdx9_recreate_device(void)
 {
     ULONGLONG now = GetTickCount64();
-    if (now - g_last_recreate < RECREATE_COOLDOWN_MS)
-        return E_FAIL; // 冷却中(创建失败也每 2s 重试)
-    g_last_recreate = now;
+    if (g_last_fail && now - g_last_fail < RECREATE_COOLDOWN_MS)
+        return E_FAIL; // 失败冷却: 只节流失败重试(UAC 期创建必败), 成功走粘滞不经此路
     __try
     {
+        // 先建新后放旧: 旧设备先 Release 再创建的话, 一旦创建失败 runner 全局
+        // (0x58d388)就悬空, 后续每帧 TCL/Reset 打在野指针上返回垃圾值 → 连发 AV
+        // 的重试风暴。D3D9 窗口模式允许同适配器多设备短暂并存。
+        gmdx9_fire_reset_pre(); // 幂等: 注册方释放 DEFAULT 资源、丢弃依赖它们的挂起状态
         IDirect3DDevice9* old = recovery_get_runner_device();
-        if (old && old != (IDirect3DDevice9*)-1)
-            old->Release(); // 旧设备(丢失态)整体释放
+        IDirect3D9* old_d3d9 = recovery_get_runner_d3d9();
 
-        // 适配器状态也可能损坏(CreateDevice 内部数组遍历 AV) →
-        // 连同 IDirect3D9 接口一起重建。
-        typedef IDirect3D9*(WINAPI* Direct3DCreate9_t)(UINT);
-        HMODULE d3d9dll = GetModuleHandleA("d3d9.dll");
-        Direct3DCreate9_t create9 = (Direct3DCreate9_t)GetProcAddress(d3d9dll, "Direct3DCreate9");
-        IDirect3D9* nd3d9 = create9 ? create9(D3D_SDK_VERSION) : nullptr;
-        if (!nd3d9)
-            return E_FAIL;
-        IDirect3DDevice9* nd = nullptr;
-        HRESULT hr = nd3d9->CreateDevice(
-            g_adapter, g_devtype, g_focuswin, g_bf, &g_pp9, &nd);
-        if (FAILED(hr))
+        // 创建本体在工作线程执行(见上); 失败时自动走别名副本兜底。
+        RecreateJob job;
+        HANDLE th = CreateThread(nullptr, 0, recreate_worker, &job, 0, nullptr);
+        if (!th)
         {
-            nd3d9->Release();
-            return hr;
+            g_last_fail = now;
+            return E_FAIL;
         }
-        recovery_publish_runner_device(nd, nd3d9);
-        gmdx9_install_device_hooks(nd);
-        // [2026-09-14] 整设备重建成功: 旧设备上的一切对象(含 MANAGED/着色器/声明)
-        // 已消亡, 通知注册方全量重建。旧设备已在上面 Release, DEFAULT 资源随之不存在,
-        // 新设备干净无需 pre。
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+        if (FAILED(job.hr) || !job.dev || !job.d3d9)
+        {
+            g_last_fail = now;
+            return job.hr; // 旧设备原样保留: runner 持有有效指针, 拿到失败码继续轮询
+        }
+        recovery_publish_runner_device(job.dev, job.d3d9);
+        gmdx9_install_device_hooks(job.dev);
+        // post 回调与成功锚点先于旧对象释放: 旧对象出自可能已中毒的 d3d9 模块,
+        // Release 自身可能 AV, 若异常穿透到外层 __except 会跳过 fire_reset_post,
+        // 注册方(GMGraphic)攥着已死资源运行(gpart_system_update 报 INVALIDCALL
+        // 弹窗吊死游戏)。关键状态全部落定后再释放, 失败只泄漏一次旧对象, 不伤正确性。
+        // 其上一切资源(含 MANAGED/着色器/声明)随旧设备消亡, 由已触发的
+        // post(recreated=true) 通知注册方全量重建。
         gmdx9_fire_reset_post(true);
+        g_last_ok = now;
+        g_last_fail = 0;
+        if (old && old != (IDirect3DDevice9*)-1 && old != job.dev)
+        {
+            __try { old->Release(); }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        if (old_d3d9 && old_d3d9 != job.d3d9)
+        {
+            __try { old_d3d9->Release(); }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         return S_OK;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        g_last_fail = GetTickCount64();
         return E_FAIL;
     }
 }
@@ -207,7 +363,8 @@ void gmdx9_test_clear_state(void)
     g_devtype = D3DDEVTYPE_HAL;
     g_focuswin = nullptr;
     g_bf = 0;
-    g_last_recreate = 0;
+    g_last_fail = 0;
+    g_last_ok = 0;
     t_pub_dev = nullptr;
     t_pub_d3d9 = nullptr;
 }

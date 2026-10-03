@@ -1,11 +1,11 @@
-// GMDirectX9 纯 patch 版(2026-08-06 重构): 无 GML 导出, 只在 DllMain 里把 GM8.0 runner 的
+﻿// GMDirectX9 纯 patch 版: 无 GML 导出, 只在 DllMain 里把 GM8.0 runner 的
 // D3D8 渲染后端替换为 D3D9。此文件保留补丁核心(inject.cpp)依赖的共享符号定义
 // 与对外注册口(flush / FFP VS / 设备 Reset 前后回调)。
 #include "main.h"
 
 D3DPRESENT_PARAMETERS* present_params;
 
-// d3d9_device = 0x58d388 (GMAPI GMDIRECT3DINFO.direct3dDevice, 原 8.1 为 0x6886a8)
+// d3d9_device = 0x58d388 (GMAPI GMDIRECT3DINFO.direct3dDevice)
 IDirect3DDevice9** d3d9_device = (IDirect3DDevice9**)0x58d388;
 
 // GM8 扩展加载器只 LoadLibrary 注册了函数的 DLL，必须提供此最小导出作为加载触发。
@@ -44,16 +44,15 @@ void** gmdx9_ffp_vs_slot(int i)
     return (i >= 0 && i < g_ffp_vs_slot_count) ? g_ffp_vs_slots[i] : nullptr;
 }
 
-// ---- 绘制前 flush 回调(自动合批保序, 2026-09-14) ----
+// ---- 绘制前 flush 回调(自动合批保序) ----
 // 图集类插件(如 GMGraphic)把绘制攒在自己的顶点缓冲延迟提交, 与引擎原生绘制的即时
 // 提交混用时顺序会断(游戏侧手写 force_draw_to_screen 即为此而生)。插件经本注册口
 // 挂 flush 入口, inject.cpp 的设备钩子在下列动作发生前调用:
 //   提交/内容族(绘制提交、Clear、纹理内容更新、ColorFill、StretchRect、读回截图)、
 //   目标族(SetRenderTarget/SetDepthStencilSurface)、
 //   状态族(变换/视口/剪裁/渲染状态/采样/着色器与常量/顶点格式与流/灯光材质)。
-// [2026-09-14 二批] 由"只钩提交动作+状态快照免疫"扩为字面闭合: 批内容按批打开
-// 时刻的状态渲染, 状态写入不切段会把批内后段冻结成旧值 —— 因此全部状态写入槽
-// 设钩切段; 状态快照(dssnap)降为纵深防御(防 state block 等钩外路径)。
+// 批内容按批打开时刻的状态渲染: 状态写入不切段会把批内后段冻结成旧值, 因此
+// 全部状态写入槽设钩切段; 状态快照(dssnap)仅作纵深防御(防 state block 等钩外路径)。
 // 不钩清单与理由见 inject.cpp flush 钩子注释块(Get*/Present 传递/Reset/GammaRamp/
 // 光标/调色板/NPatch/DeletePatch; StateBlock 三方法走对象 vtable = 机制盲区)。
 // 多注册者契约: 一次 fire_flush 按注册序逐个回调, 各自整批原子提交; 不同注册者
@@ -85,7 +84,7 @@ void gmdx9_fire_flush(void)
     g_flush_active = false;
 }
 
-// ---- 设备 Reset 前后回调(2026-09-14, 设备丢失恢复配套) ----
+// ---- 设备 Reset 前后回调(设备丢失恢复配套) ----
 // 背景: D3D9 的 Reset 要求进程内不存在未释放的 D3DPOOL_DEFAULT 资源(否则
 // INVALIDCALL), 且 Reset 成功后 DEFAULT 资源内容失效。外部 DLL(GMGraphic 的 gpart
 // RT 状态纹理等)持有的 DEFAULT 资源会卡死 runner 的原生自愈循环。

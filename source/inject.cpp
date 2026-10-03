@@ -42,9 +42,9 @@ HRESULT WINAPI GetRenderTarget(IDirect3DDevice9* dev, IDirect3DSurface9** ppRend
     return dev->GetRenderTarget(0, ppRenderTarget);
 }
 
-// [2026-09-14] 防御完整化: D3D8 语义允许 pSourceRectsArray=NULL(整面)与
+// 防御完整化: D3D8 语义允许 pSourceRectsArray=NULL(整面)与
 // pDestPointsArray=NULL(目标=源左上角), 且 cRects 可 >1 —— 逐矩形全部搬运。
-// IDA 已验证 runner 三个站点恒 cRects=1 且两数组非空, 此处为纵深防御。
+// runner 三个站点恒 cRects=1 且两数组非空, 此处为纵深防御。
 HRESULT WINAPI CopyRects(IDirect3DDevice9* dev, IDirect3DSurface9* pSourceSurface,
     CONST RECT* pSourceRectsArray, UINT cRects, IDirect3DSurface9* pDestinationSurface,
     CONST POINT* pDestPointsArray)
@@ -168,7 +168,7 @@ static HRESULT gm80_ensure_fake_ffp_vs(IDirect3DDevice9* dev)
         sizeof(gm80_fake_ffp_hlsl) - 1, &gm80_fake_ffp_vs);
 }
 
-// [2026-08-26] 形状签名仿固定管线 VS: 输入仅 POSITION+COLOR0(精确匹配引擎 shape 布局,
+// 形状签名仿固定管线 VS: 输入仅 POSITION+COLOR0(精确匹配引擎 shape 布局,
 // 16 字节 stride 无 UV)。输出仍声明 TEXCOORD0=(0,0), 保证 ps_3_0 的 dcl_texcoord v0
 // 拿到定义良好的值 —— 复用 2d 签名 VS 配 shape 声明会读未定义输入寄存器
 // (ps-only 下形状异常根因之一; 根因之二是空采样器采样为黑, 见 SetTexture_wrap)。
@@ -201,7 +201,7 @@ static HRESULT gm80_ensure_fake_ffp_vs_shape(IDirect3DDevice9* dev)
 
 // 刷新仿固定管线 VS 的 WVP 常量。钩子在 DrawPrimitiveUP 前触发,
 // 此刻引擎本绘制所需的 SetTransform 已全部完成, 当前值必为所需值。
-// [2026-09-14 修复③] 三矩阵经影子表读取(零设备调用); 影子未就绪退回真 GetTransform。
+// 三矩阵经影子表读取(零设备调用); 影子未就绪退回真 GetTransform。
 static HRESULT gm80_update_fake_ffp_wvp(IDirect3DDevice9* dev)
 {
     D3DXMATRIX world, view, proj, wvp;
@@ -219,7 +219,7 @@ static HRESULT gm80_update_fake_ffp_wvp(IDirect3DDevice9* dev)
 }
 
 // 绑仿固定管线 VS: 声明按引擎 FVF 选 + WVP 常量 + VS。uWVP 是唯一 uniform → 编译器分配 c0-c3。
-// [2026-08-26] VS 按 FVF 签名分流: shape 布局(无 TEXCOORD0)配 shape 签名 VS;
+// VS 按 FVF 签名分流: shape 布局(无 TEXCOORD0)配 shape 签名 VS;
 // 2d/3d 声明含 TEXCOORD0(@16/@28)共用 2d 签名 VS(3d 的 NORMAL/COLOR1 不读即合法)。
 static HRESULT gm80_bind_fake_ffp(IDirect3DDevice9* dev, DWORD fvf)
 {
@@ -281,10 +281,10 @@ static bool is_passthrough_vs(IDirect3DVertexShader9* vs)
 
 HRESULT WINAPI SetVertexShader(IDirect3DDevice9* dev, DWORD fvf)
 {
-    // [2026-09-14 二批] 引擎每绘制的 SetVertexShader(FVF) 调用点包装 —— 兼任 flush:
+    // 引擎每绘制的 SetVertexShader(FVF) 调用点包装 —— 兼任 flush:
     // 本包装不落 vtable 92(内部转 SetVertexDeclaration/SetFVF/整绑), 需在此先刷挂起批。
     gmdx9_fire_flush();
-    // [2026-09-14 修复③] 当前 VS/PS 经影子表借读(零设备调用, 无 AddRef, 不得
+    // 当前 VS/PS 经影子表借读(零设备调用, 无 AddRef, 不得
     // Release); 影子未就绪(理论不可达: 本包装只在渲染期执行)退回真 Get + 计数归还。
     IDirect3DVertexShader9* vs = nullptr;
     bool release_vs = false;
@@ -298,8 +298,8 @@ HRESULT WINAPI SetVertexShader(IDirect3DDevice9* dev, DWORD fvf)
     if (vs != nullptr)
     {
         // 自定义 VS 已绑定: 引擎的 FVF 重置 → 声明切换, VS 保持。
-        // (真 Get 路径注意: GetVertexShader 会给返回对象加引用(RecoveryTest R8
-        // 实证), 所有出口必须 Release, 否则引擎每次绘制的 FVF 重置都泄漏一个引用。)
+        // (真 Get 路径注意: GetVertexShader 会给返回对象加引用,
+        // 所有出口必须 Release, 否则引擎每次绘制的 FVF 重置都泄漏一个引用。)
         HRESULT hr;
         IDirect3DVertexDeclaration9* decl = nullptr;
         if (fvf == (D3DFVF_XYZ | D3DFVF_DIFFUSE))
@@ -328,14 +328,14 @@ HRESULT WINAPI SetVertexShader(IDirect3DDevice9* dev, DWORD fvf)
             if (release_vs) vs->Release();
             return hr;
         }
-        // [2026-08-08] 若当前 VS 是本钩子绑的仿固定管线 VS(ps-only 场景), 每绘制刷一次 WVP
+        // 若当前 VS 是本钩子绑的仿固定管线 VS(ps-only 场景), 每绘制刷一次 WVP
         // (投影可能已变, 如换视图/d3d_set_projection)。用户自定义 VS 不在此列(其常量自管)。
-        // [2026-08-09] 注册模式: 同样识别插件注册的透传 VS(如 GMGraphic 的 s_passthrough_vs),
+        // 注册模式: 同样识别插件注册的透传 VS(如 GMGraphic 的 s_passthrough_vs),
         // 引擎绘制时设备上可能是它绑的(ps-only shader), WVP 需在引擎 SetVertexShader 时刻刷新
         // 到当前投影(surface_set_target 重设后)。
         if (is_passthrough_vs(vs))
         {
-            // [2026-08-26] 双向签名重绑: shape 布局要 shape 签名 VS(uv≡(0,0)),
+            // 双向签名重绑: shape 布局要 shape 签名 VS(uv≡(0,0)),
             // 2d/3d 要 2d 签名 VS。只换声明不换 VS 的后果: shape 绘制读未定义 uv
             // (黑屏/花屏根因之一); 反向则精灵全采 uv=(0,0) 变纯色。两个透传 VS 均
             // FFP 等价(uWVP@c0 + mul(uWVP,pos)), 互换安全; 用户自定义 VS 不在识别列。
@@ -357,8 +357,8 @@ HRESULT WINAPI SetVertexShader(IDirect3DDevice9* dev, DWORD fvf)
         return dev->SetVertexDeclaration(decl);
     }
     // 仿固定管线 VS 兜底: 无自定义 VS 但自定义 PS 激活(ps-only)时绑定喂 v0/v1;
-    // 实测 ps_3_0 仍全透明 → GMGraphic 已回退 ps_2_0, 本分支留作 vs_3_0 透传 VS 实验。
-    // [2026-09-14 修复③] PS 判定同走影子(真 Get 路径注意 GetPixelShader 加引用)。
+    // ps_3_0 在本环境输出全透明(ps_2_0 正常), 本分支留作 vs_3_0 透传 VS 实验。
+    // PS 判定同走影子(真 Get 路径注意 GetPixelShader 加引用)。
     void* ps = nullptr;
     if (!shadow::borrow_ps(&ps))
     {
@@ -426,7 +426,7 @@ HRESULT WINAPI CheckDeviceMultiSampleType_wrap(IDirect3D9* d3d9, UINT Adapter,
     return D3DERR_INVALIDCALL;
 }
 
-// ---- [2026-08-26] SetTexture 白像素兜底(设备 vtable 槽 65 = 0x104) ----
+// ---- SetTexture 白像素兜底(设备 vtable 槽 65 = 0x104) ----
 // ps-only 场景下引擎/GMGraphic 会把 stage0 置 NULL(无纹理图元): 固定管线对空采样器
 // 透传顶点色, 可编程 PS 的 tex2D 返回黑 → 形状全黑(ps-only 黑块根因之二)。
 // 钩子在 PS 激活时把 stage0 的 NULL 换成 1x1 白像素: 任意 UV 都采到白 →
@@ -466,13 +466,13 @@ static void ensure_white_pixel(IDirect3DDevice9* dev)
 HRESULT WINAPI SetTexture_wrap(
     IDirect3DDevice9* dev, DWORD Stage, IDirect3DBaseTexture9* pTexture)
 {
-    // [2026-09-14 二批] 兼任 flush 钩(槽 65): 纹理绑定是批继承态, 引擎逐绘制的
+    // 兼任 flush 钩(槽 65): 纹理绑定是批继承态, 引擎逐绘制的
     // SetTexture 原本让位于 DrawUP 钩冲刷, 现提前到此处 —— 净冲刷次数不变。
     gmdx9_fire_flush();
     IDirect3DBaseTexture9* bound = pTexture;
     if (Stage == 0 && pTexture == nullptr)
     {
-        // [2026-09-14 修复③] PS 判定走影子借读(真 Get 路径须 Release, 见 R8 实证)。
+        // PS 判定走影子借读(真 Get 路径须 Release)。
         void* ps = nullptr;
         bool has_ps = shadow::borrow_ps(&ps);
         if (!has_ps)
@@ -501,17 +501,14 @@ HRESULT WINAPI SetTexture_wrap(
     return hr;
 }
 
-// DLL 卸载时恢复 vt[65](dllmain DLL_PROCESS_DETACH 调用)。
-// [2026-09-14] 并入 gmdx9_restore_device_hooks(全钩子组恢复), 本函数删除。
-
-// ---- [2026-09-14] 合批 flush 钩子(自动 force_draw_to_screen) ----
+// ---- 合批 flush 钩子(自动 force_draw_to_screen) ----
 // GMGraphic 等插件把绘制攒在自己的顶点缓冲延迟提交, 与引擎原生绘制的即时提交混用
-// 时顺序会断(rTitle 入场幕帘被末尾 flush 盖掉即实例)。插件经 gmdx9_register_flush_
+// 时顺序会断。插件经 gmdx9_register_flush_
 // callback 注册 flush 入口后, 下列设备调用发生前自动先刷挂起批。
 //
 // 不变式(字面闭合): 任何提交像素、写入纹理内容、读取像素或改变绘制状态的设备调用
 // 都先冲刷。批内容按批打开时刻的状态渲染, 所以状态写入不切段 = 批内后段内容被
-// 冻结成旧值(地图图标丢 d3d_transform、psDissolution uniform 被 SDF 常量污染即实例)。
+// 冻结成旧值。
 //
 //   提交/内容族  DrawPrimitive / DrawIndexedPrimitive(含各自 UP 变体) / Clear /
 //                ProcessVertices / DrawRectPatch / DrawTriPatch / ColorFill /
@@ -615,7 +612,7 @@ HRESULT WINAPI EndScene_hook(IDirect3DDevice9* dev)
     return real_end_scene(dev);
 }
 
-// ---- [2026-09-14 二批] 状态/内容族 flush 钩子 ----
+// ---- 状态/内容族 flush 钩子 ----
 // 全部同构: gmdx9_fire_flush() 后透传。槽位号由 d3d9.h 全表 119 方法枚举核定
 // (与上方全部既有锚点吻合)。_vt 后缀 = 与既有引擎调用点翻译函数(D3D8 旧签名)
 // 撞名, vtable 版加缀区分。
@@ -661,14 +658,14 @@ HRESULT WINAPI SetTransform_hook(IDirect3DDevice9* dev, DWORD state, const D3DMA
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_transform(dev, state, matrix);
-    shadow::update_xf(dev, state, matrix, hr);   // [修复③] 变换族记账
+    shadow::update_xf(dev, state, matrix, hr);   // 变换族记账
     return hr;
 }
 HRESULT WINAPI MultiplyTransform_hook(IDirect3DDevice9* dev, DWORD state, const D3DMATRIX* matrix)
 {
     gmdx9_fire_flush();
     HRESULT hr = real_multiply_transform(dev, state, matrix);
-    shadow::update_xf_mul(dev, state, matrix, hr);   // [修复③] 影子原地右乘(语义见 .cpp)
+    shadow::update_xf_mul(dev, state, matrix, hr);   // 影子原地右乘(语义见 .cpp)
     return hr;
 }
 // 名带 _vt: 引擎调用点包装 SetViewport_inj(D3D8 旧签名)已存在, 最终落本钩。
@@ -676,14 +673,14 @@ HRESULT WINAPI SetViewport_vt(IDirect3DDevice9* dev, const D3DVIEWPORT9* viewpor
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_viewport_vt(dev, viewport);
-    shadow::update_vp(dev, viewport, hr);   // [修复③]
+    shadow::update_vp(dev, viewport, hr);
     return hr;
 }
 HRESULT WINAPI SetScissorRect_hook(IDirect3DDevice9* dev, const RECT* rect)
 { gmdx9_fire_flush(); return real_set_scissor_rect(dev, rect); }
 
 // 状态族: 渲染状态/采样/纹理阶段 + 着色器与常量 + 顶点格式与流 + 灯光材质。
-// [2026-09-14 修复③] 影子表覆盖族的记账; 常量/流/灯光族不记账(见 state_shadow.h)。
+// 影子表覆盖族的记账; 常量/流/灯光族不记账(见 state_shadow.h)。
 static HRESULT(WINAPI* real_set_render_state)(IDirect3DDevice9*, DWORD, DWORD) = nullptr;
 static HRESULT(WINAPI* real_set_texture_stage_state)(IDirect3DDevice9*, DWORD, DWORD, DWORD) = nullptr;
 static HRESULT(WINAPI* real_set_sampler_state)(IDirect3DDevice9*, DWORD, DWORD, DWORD) = nullptr;
@@ -710,35 +707,35 @@ HRESULT WINAPI SetRenderState_hook(IDirect3DDevice9* dev, DWORD state, DWORD val
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_render_state(dev, state, value);
-    shadow::update_rs(dev, state, value, hr);   // [修复③]
+    shadow::update_rs(dev, state, value, hr);
     return hr;
 }
 HRESULT WINAPI SetTextureStageState_hook(IDirect3DDevice9* dev, DWORD stage, DWORD type, DWORD value)
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_texture_stage_state(dev, stage, type, value);
-    shadow::update_tss(dev, stage, type, value, hr);   // [修复③]
+    shadow::update_tss(dev, stage, type, value, hr);
     return hr;
 }
 HRESULT WINAPI SetSamplerState_hook(IDirect3DDevice9* dev, DWORD sampler, DWORD type, DWORD value)
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_sampler_state(dev, sampler, type, value);
-    shadow::update_samp(dev, sampler, type, value, hr);   // [修复③]
+    shadow::update_samp(dev, sampler, type, value, hr);
     return hr;
 }
 HRESULT WINAPI SetVertexDeclaration_hook(IDirect3DDevice9* dev, IDirect3DVertexDeclaration9* decl)
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_vertex_declaration(dev, decl);
-    shadow::update_decl(dev, decl, hr);   // [修复③]
+    shadow::update_decl(dev, decl, hr);
     return hr;
 }
 HRESULT WINAPI SetFVF_hook(IDirect3DDevice9* dev, DWORD fvf)
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_fvf(dev, fvf);
-    shadow::update_fvf(dev, fvf, hr);   // [修复③]
+    shadow::update_fvf(dev, fvf, hr);
     return hr;
 }
 // 名带 _vt: 引擎调用点包装 SetVertexShader(FVF 旧签名)已存在, 本钩覆盖 vtable 直呼。
@@ -746,14 +743,14 @@ HRESULT WINAPI SetVertexShader_vt(IDirect3DDevice9* dev, IDirect3DVertexShader9*
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_vertex_shader_vt(dev, vs);
-    shadow::update_vs(dev, vs, hr);   // [修复③]
+    shadow::update_vs(dev, vs, hr);
     return hr;
 }
 HRESULT WINAPI SetPixelShader_hook(IDirect3DDevice9* dev, IDirect3DPixelShader9* ps)
 {
     gmdx9_fire_flush();
     HRESULT hr = real_set_pixel_shader(dev, ps);
-    shadow::update_ps(dev, ps, hr);   // [修复③]
+    shadow::update_ps(dev, ps, hr);
     return hr;
 }
 HRESULT WINAPI SetVertexShaderConstantF_hook(IDirect3DDevice9* dev, UINT start, const float* data, UINT count)
@@ -793,7 +790,7 @@ HRESULT WINAPI SetSoftwareVertexProcessing_hook(IDirect3DDevice9* dev, BOOL soft
 // DrawIndexedPrimitive=82(0x148)/DrawIndexedPrimitiveUP=84(0x150) 由 d3d9.h 全表
 // 119 方法枚举核定(与上述全部锚点吻合)。SetVertexShader=92(0x170), 补丁表里的
 // 0x130 是它的 D3D8 源槽, 勿当 D3D9 槽位引用。
-// [2026-09-14 二批] 二批全部新增槽位(30-35/44/46/47/49/51/53/55/57/67/69/75/77/85/
+// 其余槽位(30-35/44/46/47/49/51/53/55/57/67/69/75/77/85/
 // 87/89/92/94/96/98/100/102/104/107/109/111/113/115/116)由同一次全表枚举直接读出,
 // 与上述锚点同源。
 struct VtHook
@@ -854,7 +851,7 @@ static VtHook g_vt_hooks[] = {
 
 // 设备 vtable 钩子组安装: CreateDevice 成功块与 recovery 重建路径共用。
 // 真指针只需首次保存 —— 所有设备对象共享同一驱动实现地址(同 SetTexture 钩子先例)。
-// [2026-09-14 修复③] 安装完成后影子表全量播种(Get* 一次), 此后由 Set* 钩维护。
+// 安装完成后影子表全量播种(Get* 一次), 此后由 Set* 钩维护。
 bool gmdx9_install_render_hooks(IDirect3DDevice9* dev)
 {
     __try
@@ -881,7 +878,7 @@ bool gmdx9_install_render_hooks(IDirect3DDevice9* dev)
     return true;
 }
 
-// DLL 卸载时恢复全部设备 vtable 钩子(原 SetTexture 恢复扩展, 2026-09-14)。
+// DLL 卸载时恢复全部设备 vtable 钩子。
 void gm80_restore_device_hooks(void)
 {
     __try
@@ -913,9 +910,8 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
     D3DPRESENT_PARAMETERS* pPresentationParameters,
     IDirect3DDevice9** ppReturnedDeviceInterface)
 {
-    // [2026-09-14] gm82dx9 的 FPU 控制字舞蹈与数学 trampoline 已整体移除:
-    // 8.0 的 CreateDevice 带 D3DCREATE_FPU_PRESERVE(0x22), 实测 precision=1,
-    // D3D9 不改写控制字(§10), 原 trampoline 服务的 8.1 场景不存在于 8.0。
+    // 无需 FPU 控制字补偿: CreateDevice 带 D3DCREATE_FPU_PRESERVE(0x22),
+    // D3D9 不改写控制字(precision=1)。
 
     present_params = pPresentationParameters;
 
@@ -933,7 +929,7 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
         pp9.BackBufferCount = present_params->BackBufferCount
             ? present_params->BackBufferCount
             : 1;
-        // [2026-09-14] MSAA 尊重 runner 传入值。注意布局: runner 传的是 D3D8 结构
+        // MSAA 尊重 runner 传入值。注意布局: runner 传的是 D3D8 结构
         // (无 0x14 MultiSampleQuality, 之后全部错位) —— MultiSampleType 两代都在
         // 0x10 可直读。IDA 证实 8.0 两个 pp 构造点(sub_4A1DA0 / INNER_display_set_size)
         // 都先 52 字节清零且从不写 0x10, 此处恒得 NONE —— 保留透传仅为纵深防御。
@@ -942,14 +938,14 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
             runner_ms = D3DMULTISAMPLE_NONE;
         pp9.MultiSampleType = (D3DMULTISAMPLE_TYPE)runner_ms;
     }
-    // [2026-09-14 三批] 呈现节奏恒 IMMEDIATE(窗口化), 不透传 runner 的 interval 字段。
-    // 原因: IDA 证实 runner 窗口化 pp 恒写 interval=0(DEFAULT) + SwapEffect=COPY_VSYNC(3)
+    // 呈现节奏恒 IMMEDIATE(窗口化), 不透传 runner 的 interval 字段。
+    // 原因: runner 窗口化 pp 恒写 interval=0(DEFAULT) + SwapEffect=COPY_VSYNC(3)
     // (sub_4A1DA0@0x4a1e93 与 INNER_display_set_size@0x4a2287, 两处均无条件) ——
     // set_synchronization 根本不进窗口化 pp, GM8 的同步开关在 D3D8 语义里依附于
     // COPY_VSYNC 交换效果, Win10 DWM 下近似无效(Present 从不阻塞 CPU)。而 D3D9 的
     // COPY+DEFAULT 是真阻塞的垂直同步(每帧 Present 等 vblank/DWM 合成才返回),
-    // 透传 0 等于替游戏强制开 sync —— 曾实测由此 set_synchronization(false) 被无视。
-    // 故窗口化恒 IMMEDIATE(gm82dx9 同款选择)。垂直同步由 runner 自带机制落实:
+    // 透传 0 等于替游戏强制开 sync, set_synchronization(false) 会被无视。
+    // 故窗口化恒 IMMEDIATE。垂直同步由 runner 自带机制落实:
     // INNER_screen_refresh(每帧 Present 前读同步标志 0x58D3A0, 非零则 DirectDraw
     // WaitForVerticalBlank 软等待, 0x4a2840→0x4a2842) —— 该路径不经过 d3d8.dll,
     // 本插件的 D3D8→D3D9 移植不触及; IMMEDIATE 恰使 Present 落在回扫等待之后。
@@ -982,14 +978,14 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
             Adapter, DeviceType, hFocusWindow, bf_orig, &pp9, ppReturnedDeviceInterface);
         bf_used = SUCCEEDED(res) ? bf_orig : bf_hw;
     }
-    // (pp9.Windowed 恒 TRUE, 无全屏失败回退分支; 窗口化是 §12 定案)
+    // (pp9.Windowed 恒 TRUE, 无全屏失败回退分支)
 
     if (SUCCEEDED(res) && ppReturnedDeviceInterface && *ppReturnedDeviceInterface)
     {
         // 设备丢失恢复核心(d3d9_recovery.cpp): 保存干净 pp9/创建参数 + 安装 Reset 钩子
         gmdx9_recovery_on_device_created(*ppReturnedDeviceInterface, &pp9,
             Adapter, DeviceType, hFocusWindow, bf_used);
-        // [2026-08-26] SetTexture 白像素兜底钩子(vt[65]) + [2026-09-14] flush 六槽钩子:
+        // SetTexture 白像素兜底钩子(vt[65]) + flush 六槽钩子:
         // 每个新设备对象都要重装; recovery 重建路径的 gmdx9_install_device_hooks 同调。
         gmdx9_install_render_hooks(*ppReturnedDeviceInterface);
         // CheckDeviceMultiSampleType 接管: D3D 对象 vtable 槽 0x2C → 包装(补 pQualityLevels)。
@@ -1010,14 +1006,8 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
     return res;
 }
 
-// [2026-09-14] gm82dx9 的 FPU 控制字 trampoline(sqrt/ln/log/arcsin/.../power)与
-// D3DXMatrix 投影矩阵注入函数已整体移除: 8.0 的 CreateDevice 带 FPU_PRESERVE,
-// D3D9 不改写控制字(§10 实测 precision=1), 这些 trampoline 服务的 8.1 场景在
-// 8.0 不存在, 且从未被本工程的补丁表引用。
-
-// [2026-08-26] 旧 white_pixel_tga/create_white_pixel/SetNullTexture 已删除:
-// 白像素改由 ensure_white_pixel 惰性创建(见 CreateDevice 上方), 置空兜底走
-// 设备 vtable 槽 65 的 SetTexture_wrap, 不再依赖逐路由点区分 NULL/非 NULL。
+// 白像素由 ensure_white_pixel 惰性创建(见 CreateDevice 上方), 置空兜底走
+// 设备 vtable 槽 65 的 SetTexture_wrap, 不依赖逐路由点区分 NULL/非 NULL。
 
 // 由 dllmain.cpp 的 DllMain 在 DLL_PROCESS_ATTACH 时调用。
 bool gm80_apply_patches(void)
@@ -1199,7 +1189,7 @@ bool gm80_apply_patches(void)
     PATCH(0x4a2432);
 #undef PATCH
 
-    // SetMaterial：8.0 扫描未发现 0xA8 站点（8.1 有 0x56475e→0xc4），无需补丁。
+    // SetMaterial：无引擎调用站点，无需补丁。
 
     // SetLight (0xB0→0xCC, sz6)
     PATCH_SIMPLE(0x49f3eb, 0xcc);
@@ -1327,7 +1317,7 @@ bool gm80_apply_patches(void)
     PATCH_SIMPLE(0x4a27ab, 0x44); // Present
     PATCH_SIMPLE(0x4a2861, 0x44); // Present
 
-    // 8.1 的 screen_refresh 重定向(0x6200c2)在 8.0 不需要, 帧管线已用槽位补丁覆盖。
+    // screen_refresh 无需重定向, 帧管线已用槽位补丁覆盖。
 
     // SetTexture (0xF4→0x104, sz6)。8.0 未区分 NULL/非 NULL 站点, 暂统一补到 0x104(真实纹理)。
     PATCH_DOUBLE(0x49cb89, 0x104);
@@ -1349,8 +1339,7 @@ bool gm80_apply_patches(void)
     PATCH_DOUBLE(0x4a39de, 0x104);
     PATCH_DOUBLE(0x4a46d9, 0x104);
 
-    // DrawPrimitive(0x118→0x144)：8.0 全模块扫描未发现 0x118 站点（8.1 有 0x568b87 等 3 处），
-    // 8.0 只用 DrawPrimitiveUP(0x120)，无需补 DrawPrimitive。
+    // DrawPrimitive 无需补丁：引擎只用 DrawPrimitiveUP(0x120)，无 0x118 调用站点。
 
     // DrawPrimitiveUP (0x120→0x14C, sz6)
     PATCH_DOUBLE(0x49cbb6, 0x14c);
@@ -1409,8 +1398,8 @@ bool gm80_apply_patches(void)
     PATCH_SIMPLE(0x4a316f, 0x48);
     PATCH_SIMPLE(0x4a35ed, 0x48);
 
-    // GetDepthStencilSurface(0x84→0xa0)：8.0 全模块扫描未发现 0x84 站点（8.1 有 0x56b741）。
-    // 8.0 深度缓冲经 off_58FC14 间接指针创建，无独立 GetDepthStencilSurface 调用，暂无需补丁。
+    // GetDepthStencilSurface 无需补丁：深度缓冲经 off_58FC14 间接指针创建，
+    // 无独立调用站点。
 
     // LockRect (0x24→0x34, sz3) / UnlockRect (0x28→0x38, sz3)
     PATCH_SIMPLE(0x4a1466, 0x34); // LockRect
@@ -1425,12 +1414,11 @@ bool gm80_apply_patches(void)
     ptr = (char*)(&func) - (addr + 5);                                                   \
     WriteProcessMemory(proc, (void*)(addr + 1), &ptr, 4, nullptr);
 
-    // 设备丢失恢复 = ResetDevice 真 Reset; 卸载安全 = gm80_restore_reset_hook() 恢复 vtable。
-    // 8.1 原版裸汇编挂钩(0x620012/0x5795c5)在 8.0 不安装。
+    // 设备丢失恢复 = ResetDevice 钩子整设备重建(d3d9_recovery.cpp); 卸载安全 = gm80_restore_reset_hook() 恢复 vtable。
 
-    // 数学 FPU trampoline 不需要: CreateDevice 带 D3DCREATE_FPU_PRESERVE 生效, 实测 precision=1。
+    // 数学 FPU trampoline 不需要: CreateDevice 带 D3DCREATE_FPU_PRESERVE, precision 不受影响。
 
-    // 投影矩阵 D3DX 注入不需要: 8.0 FPU 已实测不受 D3D9 影响(precision=1)。
+    // 投影矩阵 D3DX 注入不需要: 8.0 FPU 不受 D3D9 影响(precision=1)。
 
     FlushInstructionCache(proc, nullptr, 0);
 
