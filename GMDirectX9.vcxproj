@@ -12,6 +12,12 @@
       <Configuration>Release</Configuration>
       <Platform>Win32</Platform>
     </ProjectConfiguration>
+    <!-- Release-Nature: 专供 Nature Edition 的构建。烧入工作区 Plugins 绝对路径，
+         gex 不再内嵌 D3DX9_43.dll。通用版 Release 不受影响。 -->
+    <ProjectConfiguration Include="Release-Nature|Win32">
+      <Configuration>Release-Nature</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
@@ -29,6 +35,12 @@
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release-Nature|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
@@ -52,6 +64,10 @@
     <OutDir>$(ProjectDir)Release\</OutDir>
     <IntDir>$(ProjectDir)obj\Release\</IntDir>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release-Nature|Win32'">
+    <OutDir>$(ProjectDir)Release-Nature\</OutDir>
+    <IntDir>$(ProjectDir)obj\Release-Nature\</IntDir>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <!-- SDLCheck=false: 插件含大量 __asm(数学 trampoline/CreateDevice), /sdl 无意义且可能干扰 -->
@@ -67,10 +83,19 @@
       <SubSystem>Windows</SubSystem>
       <EnableUAC>false</EnableUAC>
       <AdditionalLibraryDirectories>$(ProjectDir)Librarys\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>d3d9.lib;d3dx9.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3d9.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalOptions>/SAFESEH:NO %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <!-- 纯 patch 版(2026-08-06): 无 shader 功能, 移除 fxc 编译 HLSL 的 PreBuildEvent -->
+  </ItemDefinitionGroup>
+  <!-- Release-Nature: 烧入 Nature Edition 工作区的 Plugins 绝对路径。
+       D3DX9_43.dll 不再随 gex 分发，运行时从该目录加载。 -->
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release-Nature|Win32'">
+    <ClCompile>
+      <!-- 正斜杠：反斜杠在 MSBuild/预处理器链路上会被吃掉，导致 "C:\...\Plugins\" 的
+           末尾 \" 把结尾引号转义掉。LoadLibrary 接受正斜杠。 -->
+      <PreprocessorDefinitions>GMDX9_PLUGINS_DIR="C:/Project/GMK/Nature Edition/Data/Resources/Plugins/";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="framework.h" />

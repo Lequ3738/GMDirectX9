@@ -3,6 +3,7 @@
 # MSVC 构建输出
 /Debug/
 /Release/
+/Release-Nature/
 /obj/
 /tests/bin/
 /tests/obj/

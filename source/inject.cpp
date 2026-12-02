@@ -11,6 +11,55 @@ D3DCAPS9 d3d_caps;
 // 改指这个插件字符串，runner 就会加载 D3DX9_43.dll（插件随扩展分发）。
 static const char d3dx9_dll_name[] = "\\D3DX9_43.dll";
 
+// D3DX9_43.dll 的来源。
+//
+// 定义 GMDX9_PLUGINS_DIR（编译期烧入具体目录）= 专供某个工程的构建：直接按绝对路径
+// 加载工作区那一份，exe 尾部不必内嵌副本。
+// 未定义 = 通用构建：走标准 DLL 搜索，由 gex 随扩展分发 D3DX9_43.dll。
+//
+// 走编译期常量是必须的：apply_patches 跑在 DllMain，那时进程的当前目录和 exe 目录
+// 都还在 %TEMP%\gm_ttt_NNN\gmdx9\，相对路径解析不到工程目录。
+static HMODULE load_d3dx9(void)
+{
+#ifdef GMDX9_PLUGINS_DIR
+    return LoadLibraryA(GMDX9_PLUGINS_DIR "D3DX9_43.dll");
+#else
+    HMODULE mod = GetModuleHandleA("D3DX9_43.dll");
+    return mod ? mod : LoadLibraryA("D3DX9_43.dll");
+#endif
+}
+
+// D3DX API 全部走运行期 GetProcAddress，不链接 d3dx9.lib。
+// 链接静态库会让进程额外拉起一份系统 d3dx9_43.dll，与上面按路径加载的那份并存。
+typedef HRESULT(WINAPI* PFN_D3DXCompileShader)(LPCSTR, UINT, const D3DXMACRO*, LPD3DXINCLUDE,
+    LPCSTR, LPCSTR, DWORD, LPD3DXBUFFER*, LPD3DXBUFFER*, LPD3DXCONSTANTTABLE*);
+typedef HRESULT(WINAPI* PFN_D3DXCreateTexture)(IDirect3DDevice9*, UINT, UINT, UINT, DWORD,
+    D3DFORMAT, D3DPOOL, IDirect3DTexture9**);
+typedef HRESULT(WINAPI* PFN_D3DXLoadSurfaceFromSurface)(LPDIRECT3DSURFACE9,
+    const PALETTEENTRY*, const RECT*, LPDIRECT3DSURFACE9, const PALETTEENTRY*, const RECT*,
+    DWORD, D3DCOLOR);
+typedef D3DXMATRIX*(WINAPI* PFN_D3DXMatrixMultiply)(D3DXMATRIX*, const D3DXMATRIX*,
+    const D3DXMATRIX*);
+
+static PFN_D3DXCompileShader pfn_compile_shader = nullptr;
+static PFN_D3DXCreateTexture pfn_create_texture = nullptr;
+static PFN_D3DXLoadSurfaceFromSurface pfn_load_surface_from_surface = nullptr;
+static PFN_D3DXMatrixMultiply pfn_matrix_multiply = nullptr;
+
+// 从已加载的 D3DX9 模块取全部函数指针。缺任何一个都视为初始化失败。
+static bool d3dx_resolve(HMODULE mod)
+{
+    if (!mod)
+        return false;
+    pfn_compile_shader = (PFN_D3DXCompileShader)GetProcAddress(mod, "D3DXCompileShader");
+    pfn_create_texture = (PFN_D3DXCreateTexture)GetProcAddress(mod, "D3DXCreateTexture");
+    pfn_load_surface_from_surface =
+        (PFN_D3DXLoadSurfaceFromSurface)GetProcAddress(mod, "D3DXLoadSurfaceFromSurface");
+    pfn_matrix_multiply = (PFN_D3DXMatrixMultiply)GetProcAddress(mod, "D3DXMatrixMultiply");
+    return pfn_compile_shader && pfn_create_texture && pfn_load_surface_from_surface &&
+        pfn_matrix_multiply;
+}
+
 HRESULT WINAPI GetDisplayMode(IDirect3DDevice9* dev, D3DDISPLAYMODE* pMode)
 {
     return dev->GetDisplayMode(0, pMode);
@@ -76,7 +125,7 @@ HRESULT WINAPI CopyRects(IDirect3DDevice9* dev, IDirect3DSurface9* pSourceSurfac
         dstRect.top = dstPt.y;
         dstRect.right = dstRect.left + (src.right - src.left);
         dstRect.bottom = dstRect.top + (src.bottom - src.top);
-        hr = D3DXLoadSurfaceFromSurface(pDestinationSurface, nullptr, &dstRect,
+        hr = pfn_load_surface_from_surface(pDestinationSurface, nullptr, &dstRect,
             pSourceSurface, nullptr, &src, D3DX_FILTER_NONE, 0);
         if (FAILED(hr)) return hr;
     }
@@ -147,7 +196,7 @@ static HRESULT gm80_compile_fake_ffp_vs(IDirect3DDevice9* dev, const char* hlsl,
     size_t len, IDirect3DVertexShader9** out)
 {
     ID3DXBuffer *code = nullptr, *errs = nullptr;
-    HRESULT hr = D3DXCompileShader(hlsl,
+    HRESULT hr = pfn_compile_shader(hlsl,
         (UINT)len, nullptr, nullptr, "main", "vs_3_0", 0,
         &code, &errs, nullptr);
     if (FAILED(hr))
@@ -212,8 +261,8 @@ static HRESULT gm80_update_fake_ffp_wvp(IDirect3DDevice9* dev)
     if (!shadow::copy_xf(D3DTS_PROJECTION, (D3DMATRIX*)&proj))
         dev->GetTransform(D3DTS_PROJECTION, &proj);
 
-    D3DXMatrixMultiply(&wvp, &world, &view);
-    D3DXMatrixMultiply(&wvp, &wvp, &proj);
+    pfn_matrix_multiply(&wvp, &world, &view);
+    pfn_matrix_multiply(&wvp, &wvp, &proj);
 
     return dev->SetVertexShaderConstantF(0, &wvp._11, 4);
 }
@@ -449,7 +498,7 @@ static void ensure_white_pixel(IDirect3DDevice9* dev)
         white_pixel = nullptr;
     }
     IDirect3DTexture9* t = nullptr;
-    if (FAILED(D3DXCreateTexture(dev, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t)))
+    if (FAILED(pfn_create_texture(dev, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t)))
         return;   // 设备丢失期创建失败 → 本调用退回透传, 下次再试
     D3DLOCKED_RECT lr;
     if (FAILED(t->LockRect(0, &lr, nullptr, 0)))
@@ -1062,8 +1111,9 @@ bool gm80_apply_patches(void)
 
     // 写 14 个全局为 D3DX9_43.dll 导出指针。
     {
-        HMODULE d3dx9 = GetModuleHandleA("D3DX9_43.dll");
-        if (!d3dx9) d3dx9 = LoadLibraryA("D3DX9_43.dll");
+        HMODULE d3dx9 = load_d3dx9();
+        // 本插件自己的 D3DX 调用也取同一份模块的函数指针，避免再链接一份系统 DLL。
+        d3dx_resolve(d3dx9);
         static const char* const d3dx9_names[14] = {
             "D3DXMatrixScaling", "D3DXMatrixTranslation", "D3DXMatrixRotationX",
             "D3DXMatrixRotationY", "D3DXMatrixRotationZ", "D3DXMatrixRotationAxis",
