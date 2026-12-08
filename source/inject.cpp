@@ -1058,6 +1058,67 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
 // 白像素由 ensure_white_pixel 惰性创建(见 CreateDevice 上方), 置空兜底走
 // 设备 vtable 槽 65 的 SetTexture_wrap, 不依赖逐路由点区分 NULL/非 NULL。
 
+// ---- screen_wait_vsync: DirectDraw 消隐等待 → DWM 合成等待 ----
+//
+// 8.0 的 INNER_screen_wait_vsync@0x49C6C4 自己 DirectDrawCreate 一个 IDirectDraw7,
+// 再 WaitForVerticalBlank(BLOCKBEGIN)。Vista 之后 ddraw.dll 是兼容转接层, 这个消隐信号
+// 是模拟出来的, 在不同显示器/远程桌面环境下行为没有保证。DwmFlush 是微软给直接渲染到
+// 主表面的程序准备的同步接口, 与本项目(窗口化 + DWM 合成)的呈现路径一致。
+// 入口 5 字节 jmp 到插件实现; 字节签名不符(换了 runner 版本)或取不到 DwmFlush 时不动,
+// 保持原 DirectDraw 行为。
+static const DWORD kWaitVsyncAddr = 0x49C6C4;
+// push ebp; mov ebp, esp; push 0 —— 原函数前 5 字节, 用于确认 runner 版本
+static const uint8_t kWaitVsyncSig[5] = {0x55, 0x8B, 0xEC, 0x6A, 0x00};
+static uint8_t g_wait_vsync_orig[5];
+static bool g_wait_vsync_hooked = false;
+
+typedef HRESULT(WINAPI* PFN_DwmFlush)(void);
+static PFN_DwmFlush pfn_dwm_flush = nullptr;
+
+// 返回 0 与原函数末尾的 xor eax,eax 对齐(调用方不使用返回值)
+static int __cdecl hook_wait_vsync(void)
+{
+    if (pfn_dwm_flush)
+        pfn_dwm_flush();
+    return 0;
+}
+
+static void gm80_hook_wait_vsync(HANDLE proc)
+{
+    uint8_t cur[5];
+    if (!ReadProcessMemory(proc, (void*)kWaitVsyncAddr, cur, 5, nullptr))
+        return;
+    if (memcmp(cur, kWaitVsyncSig, 5) != 0)
+        return;
+
+    HMODULE dwm = GetModuleHandleA("dwmapi.dll");
+    if (!dwm)
+        dwm = LoadLibraryA("dwmapi.dll");
+    if (dwm)
+        pfn_dwm_flush = (PFN_DwmFlush)GetProcAddress(dwm, "DwmFlush");
+    if (!pfn_dwm_flush)
+        return;
+
+    memcpy(g_wait_vsync_orig, cur, 5);
+
+    uint8_t patch[5];
+    patch[0] = 0xE9;
+    int rel = (int)((char*)&hook_wait_vsync - (kWaitVsyncAddr + 5));
+    memcpy(patch + 1, &rel, 4);
+    WriteProcessMemory(proc, (void*)kWaitVsyncAddr, patch, 5, nullptr);
+    g_wait_vsync_hooked = true;
+}
+
+void gm80_restore_wait_vsync_hook(void)
+{
+    if (!g_wait_vsync_hooked)
+        return;
+    HANDLE proc = GetCurrentProcess();
+    WriteProcessMemory(proc, (void*)kWaitVsyncAddr, g_wait_vsync_orig, 5, nullptr);
+    FlushInstructionCache(proc, (void*)kWaitVsyncAddr, 5);
+    g_wait_vsync_hooked = false;
+}
+
 // 由 dllmain.cpp 的 DllMain 在 DLL_PROCESS_ATTACH 时调用。
 bool gm80_apply_patches(void)
 {
@@ -1469,6 +1530,9 @@ bool gm80_apply_patches(void)
     // 数学 FPU trampoline 不需要: CreateDevice 带 D3DCREATE_FPU_PRESERVE, precision 不受影响。
 
     // 投影矩阵 D3DX 注入不需要: 8.0 FPU 不受 D3D9 影响(precision=1)。
+
+    // screen_wait_vsync 的 DirectDraw 消隐等待换成 DWM 合成等待(见函数上方说明)
+    gm80_hook_wait_vsync(proc);
 
     FlushInstructionCache(proc, nullptr, 0);
 

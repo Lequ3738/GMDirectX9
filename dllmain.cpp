@@ -17,9 +17,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
     else if (fdwReason == DLL_PROCESS_DETACH)
     {
         // [GM80] 卸载安全: 恢复 vtable 钩子组(SetTexture+flush 六槽, 2026-09-14 前仅 SetTexture)
-        // 与 0x40(Reset), 避免卸载后跳未映射内存。
+        // 与 0x40(Reset), 以及 screen_wait_vsync 入口, 避免卸载后跳未映射内存。
         gm80_restore_device_hooks();
         gm80_restore_reset_hook();
+        gm80_restore_wait_vsync_hook();
     }
     return TRUE;
 }
