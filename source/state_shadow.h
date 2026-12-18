@@ -8,8 +8,8 @@
 // 捕获器)读影子, 不再调用设备的 Get*(消除运行时开销与 COM AddRef/Release 往返)。
 //
 // 覆盖闭包: 渲染状态(索引 0-255)/TSS(stage0-7, type 0-63)/采样器
-// (0-15, type 0-15)/纹理(0-15)/变换族(D3DTS_WORLDMATRIX(0-255)/VIEW/PROJECTION
-// = 索引 0-257)/视口/FVF/顶点声明/VS/PS。
+// (0-15, type 0-15)/纹理(0-15)/变换族(D3DTRANSFORMSTATETYPE 索引 0-257, 含
+// VIEW/PROJECTION 与 WORLD0-1)/视口/FVF/顶点声明/VS/PS。
 // 明确不记账(钩照装, 账不记): 常量寄存器、材质/灯光、剪裁面/剪裁矩形、流与
 // 索引缓冲、渲染目标、StateBlock 三方法(契约盲区, 见 inject.cpp 不钩清单)。
 //

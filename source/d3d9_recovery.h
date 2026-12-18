@@ -17,8 +17,8 @@
 // 重建成功路径: post 回调与成功锚点先于旧对象释放, 旧 Release 各自内嵌 SEH ——
 //   毒化模块对象的 Release 可能 AV, 异常穿透外层 __except 会跳过 fire_reset_post,
 //   注册方攥死资源运行。
-// 与 runner 的耦合仅剩两处全局读写(0x58d388/0x58d38C), 收敛于 recovery_get/
-// publish_runner_device —— 测试构建(GMDX9_RECOVERY_TEST)下替换为桩存储,
+// 与 runner 的耦合仅剩两处全局读写(0x58d388 设备 / 0x58d384 接口对象), 收敛于
+// recovery_get/publish_runner_device —— 测试构建(GMDX9_RECOVERY_TEST)下替换为桩存储,
 // 使本模块可脱离 GameMaker 单测(tests/recovery_test.cpp)。
 
 #include <windows.h>

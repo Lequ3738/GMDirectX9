@@ -51,7 +51,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <!-- GMDX9_RECOVERY_TEST: runner 触点(0x58d388/0x58d38C)替换为桩存储 -->
+      <!-- GMDX9_RECOVERY_TEST: runner 触点(0x58d388/0x58d384)替换为桩存储 -->
       <PreprocessorDefinitions>WIN32;GMDX9_RECOVERY_TEST;_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>false</SDLCheck>

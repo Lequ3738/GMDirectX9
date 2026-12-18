@@ -98,7 +98,7 @@ HRESULT WINAPI CopyRects(IDirect3DDevice9* dev, IDirect3DSurface9* pSourceSurfac
     CONST RECT* pSourceRectsArray, UINT cRects, IDirect3DSurface9* pDestinationSurface,
     CONST POINT* pDestPointsArray)
 {
-    if (cRects == 0 || !pSourceSurface || !pDestinationSurface)
+    if (cRects == 0 || !pSourceSurface || !pDestinationSurface || !pfn_load_surface_from_surface)
         return D3DERR_INVALIDCALL;
 
     // 源矩形缺省 = 整个源表面
@@ -195,6 +195,8 @@ static const char gm80_fake_ffp_hlsl[] =
 static HRESULT gm80_compile_fake_ffp_vs(IDirect3DDevice9* dev, const char* hlsl,
     size_t len, IDirect3DVertexShader9** out)
 {
+    if (!pfn_compile_shader)
+        return D3DERR_INVALIDCALL;
     ID3DXBuffer *code = nullptr, *errs = nullptr;
     HRESULT hr = pfn_compile_shader(hlsl,
         (UINT)len, nullptr, nullptr, "main", "vs_3_0", 0,
@@ -254,13 +256,16 @@ static HRESULT gm80_ensure_fake_ffp_vs_shape(IDirect3DDevice9* dev)
 static HRESULT gm80_update_fake_ffp_wvp(IDirect3DDevice9* dev)
 {
     D3DXMATRIX world, view, proj, wvp;
+    HRESULT hr = D3D_OK;
     if (!shadow::copy_xf(D3DTS_WORLD, (D3DMATRIX*)&world))
-        dev->GetTransform(D3DTS_WORLD, &world);
+        if (FAILED(hr = dev->GetTransform(D3DTS_WORLD, &world))) return hr;
     if (!shadow::copy_xf(D3DTS_VIEW, (D3DMATRIX*)&view))
-        dev->GetTransform(D3DTS_VIEW, &view);
+        if (FAILED(hr = dev->GetTransform(D3DTS_VIEW, &view))) return hr;
     if (!shadow::copy_xf(D3DTS_PROJECTION, (D3DMATRIX*)&proj))
-        dev->GetTransform(D3DTS_PROJECTION, &proj);
+        if (FAILED(hr = dev->GetTransform(D3DTS_PROJECTION, &proj))) return hr;
 
+    if (!pfn_matrix_multiply)
+        return D3DERR_INVALIDCALL;
     pfn_matrix_multiply(&wvp, &world, &view);
     pfn_matrix_multiply(&wvp, &wvp, &proj);
 
@@ -492,11 +497,12 @@ static IDirect3DDevice9* g_white_pixel_dev = nullptr;
 static void ensure_white_pixel(IDirect3DDevice9* dev)
 {
     if (white_pixel && g_white_pixel_dev == dev) return;
-    if (white_pixel)
-    {
-        white_pixel->Release();
-        white_pixel = nullptr;
-    }
+    // 设备不匹配时旧纹理已随旧设备消亡(重建则已被 gm80_reset_device_caches 清空),
+    // 不 Release 死对象。
+    white_pixel = nullptr;
+    g_white_pixel_dev = nullptr;
+    if (!pfn_create_texture)
+        return;
     IDirect3DTexture9* t = nullptr;
     if (FAILED(pfn_create_texture(dev, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t)))
         return;   // 设备丢失期创建失败 → 本调用退回透传, 下次再试
@@ -898,6 +904,19 @@ static VtHook g_vt_hooks[] = {
     { 77, (void*)&SetSoftwareVertexProcessing_hook, (void**)&real_set_sw_vertex_processing },
 };
 
+// 设备重建后旧设备上的对象已全部消亡。这些缓存全部指向旧设备对象, 不释放(可能
+// 已随设备失效, Release 有 AV 风险), 直接置空让下次使用重建。
+static void gm80_reset_device_caches(void)
+{
+    gm80_decl_shape = nullptr;
+    gm80_decl_2d = nullptr;
+    gm80_decl_3d = nullptr;
+    gm80_fake_ffp_vs = nullptr;
+    gm80_fake_ffp_vs_shape = nullptr;
+    white_pixel = nullptr;
+    g_white_pixel_dev = nullptr;
+}
+
 // 设备 vtable 钩子组安装: CreateDevice 成功块与 recovery 重建路径共用。
 // 真指针只需首次保存 —— 所有设备对象共享同一驱动实现地址(同 SetTexture 钩子先例)。
 // 安装完成后影子表全量播种(Get* 一次), 此后由 Set* 钩维护。
@@ -905,6 +924,7 @@ bool gmdx9_install_render_hooks(IDirect3DDevice9* dev)
 {
     __try
     {
+        gm80_reset_device_caches();
         void** vt = *(void***)dev;
         for (int i = 0; i < (int)(sizeof(g_vt_hooks) / sizeof(g_vt_hooks[0])); i++)
         {

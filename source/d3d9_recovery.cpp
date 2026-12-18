@@ -1,6 +1,7 @@
 #include "d3d9_recovery.h"
 #include "main.h"
 #include "state_shadow.h"
+#include <stdint.h>
 #include <string.h>
 
 static D3DPRESENT_PARAMETERS
@@ -30,19 +31,24 @@ static void recovery_publish_runner_device(IDirect3DDevice9* dev, IDirect3D9* d3
 }
 #else
 // ---- 生产构建: 直接读写 runner 全局 ----
+// GM8.0 runner 的接口对象是 0x58d384 (IDA 符号 Direct3D8_device, CreateDevice 前
+// mov eax,[0x58d384] 取接口); 0x58d388 是设备指针, 0x58d38C/0x58d390 是 width/height。
+static const uintptr_t kRunnerDeviceAddr = 0x58d388;
+static const uintptr_t kRunnerD3d9Addr = 0x58d384;
+
 static IDirect3DDevice9* recovery_get_runner_device(void)
 {
-    return *(IDirect3DDevice9**)0x58d388;
+    return *(IDirect3DDevice9**)kRunnerDeviceAddr;
 }
 static IDirect3D9* recovery_get_runner_d3d9(void)
 {
-    return *(IDirect3D9**)0x58d38C;
+    return *(IDirect3D9**)kRunnerD3d9Addr;
 }
 static void recovery_publish_runner_device(IDirect3DDevice9* dev, IDirect3D9* d3d9)
 {
-    // runner + GMGraphic 都从 0x58d388 取设备; 接口全局(0x58d38C)一并更新
-    *(IDirect3DDevice9**)0x58d388 = dev;
-    *(IDirect3D9**)0x58d38C = d3d9;
+    // runner + GMGraphic 都从 0x58d388 取设备; 接口对象全局(0x58d384)一并更新
+    *(IDirect3DDevice9**)kRunnerDeviceAddr = dev;
+    *(IDirect3D9**)kRunnerD3d9Addr = d3d9;
 }
 #endif
 

@@ -13,7 +13,7 @@ namespace
     DWORD  s_tss[8][64];     bool s_tss_valid[8][64];
     DWORD  s_samp[16][16];   bool s_samp_valid[16][16];
     void*  s_tex[16];
-    D3DMATRIX s_xf[258];     bool s_xf_valid[258];   // 0-255 world, 256 VIEW, 257 PROJECTION
+    D3DMATRIX s_xf[258];     bool s_xf_valid[258];   // 按 D3DTRANSFORMSTATETYPE 原始索引 0-257
     D3DVIEWPORT9 s_vp;       bool s_vp_valid;
     DWORD  s_fvf;            bool s_fvf_valid;
     void*  s_decl;           bool s_decl_valid;
@@ -206,17 +206,42 @@ static void seed_from_device_impl(IDirect3DDevice9* dev)
                 s_samp[sm][t] = v;
                 s_samp_valid[sm][t] = true;
             }
+    // Get 系列对返回的 COM 对象加一引用(GetVertexShader/GetPixelShader 已实证),
+    // 影子只存裸指针不持有引用, 读完后立即 Release。
     for (int i = 0; i < 16; ++i)
-        dev->GetTexture(i, (IDirect3DBaseTexture9**)&s_tex[i]);   // 失败保持 null
+    {
+        IDirect3DBaseTexture9* tex = nullptr;
+        if (SUCCEEDED(dev->GetTexture(i, &tex)))
+        {
+            s_tex[i] = tex;
+            if (tex) tex->Release();
+        }
+        else
+            s_tex[i] = nullptr;
+    }
     for (int i = 0; i < 258; ++i)
         if (SUCCEEDED(dev->GetTransform((D3DTRANSFORMSTATETYPE)i, &s_xf[i])))
             s_xf_valid[i] = true;
     s_vp_valid = SUCCEEDED(dev->GetViewport(&s_vp));
     s_fvf_valid = SUCCEEDED(dev->GetFVF(&s_fvf));
-    s_decl_valid = SUCCEEDED(dev->GetVertexDeclaration(
-        (IDirect3DVertexDeclaration9**)&s_decl));
-    s_vs_valid = SUCCEEDED(dev->GetVertexShader((IDirect3DVertexShader9**)&s_vs));
-    s_ps_valid = SUCCEEDED(dev->GetPixelShader((IDirect3DPixelShader9**)&s_ps));
+    {
+        IDirect3DVertexDeclaration9* decl = nullptr;
+        s_decl_valid = SUCCEEDED(dev->GetVertexDeclaration(&decl));
+        s_decl = decl;
+        if (decl) decl->Release();
+    }
+    {
+        IDirect3DVertexShader9* vs = nullptr;
+        s_vs_valid = SUCCEEDED(dev->GetVertexShader(&vs));
+        s_vs = vs;
+        if (vs) vs->Release();
+    }
+    {
+        IDirect3DPixelShader9* ps = nullptr;
+        s_ps_valid = SUCCEEDED(dev->GetPixelShader(&ps));
+        s_ps = ps;
+        if (ps) ps->Release();
+    }
 }
 
 bool live() { return s_live; }
