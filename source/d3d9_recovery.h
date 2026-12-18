@@ -1,28 +1,27 @@
 #pragma once
-// ============ 设备丢失恢复核心 ============
-// 机制对齐 GM8.0 runner 原生协议:
-//   Present 失败 → runner INNER_display_set_size(释放全部表面+现构造参数)
-//                → ResetDevice(本模块; 挂在 D3D9 设备 vtable 槽 16/0x40)。
-// ResetDevice 不调用真 Reset —— D3D8 语义移植环境下 d3d9 真 Reset 内部必进
-// 断言→错误区→寄存器改写→硬崩溃(调用侧不可修, 详见 .cpp ResetDevice 头注释),
-// 一律整设备重建; 真 Reset 仅保存用于卸载还原。
-// 返回语义三路: 成功粘滞(重建成功后 2s 内)→ D3D_OK;健康设备(TCL==OK)→ D3D_OK
-//   不重建; 其余 → 冷却节流的整设备重建, 成功 D3D_OK / 失败按 DEVICELOST 上报。
-//   背靠背第二次 Reset 绝不能报失败, 否则 runner 判定模式切换失败并放弃渲染。
-// CreateDevice 本体在短期工作线程执行(主线程阻塞等结果): 主线程的重建在设备
-//   丢失后会被 d3d9 永久拒绝, 干净线程状态可行; 状态变更(发布/钩子/放旧/回调)
-//   仍全部留在主线程。
-// 游戏进程内 d3d9 的全局状态会被渐进毒化(连 Direct3DCreate9 都 AV)→ 别名副本
-//   d3d9_gmdx9_fallback.dll 兜底(独立模块 = 独立全局状态)。
-// 重建成功路径: post 回调与成功锚点先于旧对象释放, 旧 Release 各自内嵌 SEH ——
-//   毒化模块对象的 Release 可能 AV, 异常穿透外层 __except 会跳过 fire_reset_post,
-//   注册方攥死资源运行。
-// 与 runner 的耦合仅剩两处全局读写(0x58d388 设备 / 0x58d384 接口对象), 收敛于
-// recovery_get/publish_runner_device —— 测试构建(GMDX9_RECOVERY_TEST)下替换为桩存储,
+// ============ 设备生命周期与重建核心 ============
+// D3D9Ex 设备在焦点/显示模式/休眠切换时不丢设备，runner 的 Reset 调用直接 no-op
+// 返回 D3D_OK；只有 GPU 挂起或驱动停止导致设备不可用时才整设备重建。
+// ResetDevice 挂在设备 vtable 槽 16/0x40，不调用真 Reset：纯 D3D8 用法下 d3d9
+// 内部状态块未初始化，真 Reset 会断言崩溃；真 Reset 仅保存用于卸载还原。
+// 返回语义：成功粘滞(重建成功后 2s 内)与健康设备(TCL==OK)直接 D3D_OK；其余走
+// 冷却节流的整设备重建，成功 D3D_OK / 失败按 DEVICELOST 上报。
+// CreateDevice 本体在短期工作线程执行(主线程阻塞等结果)：设备异常后主线程重建
+// 可能被 d3d9 拒绝；状态变更(发布/钩子/放旧/回调)仍全部留在主线程。
+// 进程内 d3d9 全局状态可能被毒化，别名副本 d3d9_gmdx9_fallback.dll 兜底。
+// 重建成功路径：post 回调与成功锚点先于旧对象释放，旧 Release 各自内嵌 SEH，
+// 避免异常穿透跳过 fire_reset_post 让注册方攥死资源。
+// 与 runner 的耦合仅剩两处全局读写(0x58d388 设备 / 0x58d384 接口对象)，收敛于
+// recovery_get/publish_runner_device —— 测试构建(GMDX9_RECOVERY_TEST)下替换为桩存储，
 // 使本模块可脱离 GameMaker 单测(tests/recovery_test.cpp)。
 
 #include <windows.h>
 #include <d3d9.h>
+
+// 用 D3D9Ex 创建设备(IDirect3D9Ex::CreateDeviceEx)；对象不支持 Ex 时退回 CreateDevice。
+HRESULT gmdx9_create_device(IDirect3D9* d3d9, UINT adapter, D3DDEVTYPE devtype,
+    HWND focuswin, DWORD behaviorflags, D3DPRESENT_PARAMETERS* pp,
+    IDirect3DDevice9** out_dev);
 
 // 真设备创建成功后由 inject.cpp 的 CreateDevice 包装调用:
 // 保存干净 pp9 与创建参数(供整设备重建复用), 安装 Reset 钩子。

@@ -1,5 +1,6 @@
 ﻿#include "main.h"
 #include "d3d9_recovery.h"
+#include "managed_compat.h"
 #include "state_shadow.h"
 
 extern IDirect3DTexture9* white_pixel = nullptr;
@@ -35,6 +36,8 @@ typedef HRESULT(WINAPI* PFN_D3DXCompileShader)(LPCSTR, UINT, const D3DXMACRO*, L
     LPCSTR, LPCSTR, DWORD, LPD3DXBUFFER*, LPD3DXBUFFER*, LPD3DXCONSTANTTABLE*);
 typedef HRESULT(WINAPI* PFN_D3DXCreateTexture)(IDirect3DDevice9*, UINT, UINT, UINT, DWORD,
     D3DFORMAT, D3DPOOL, IDirect3DTexture9**);
+typedef HRESULT(WINAPI* PFN_D3DXCheckTextureRequirements)(IDirect3DDevice9*, UINT*, UINT*,
+    UINT*, DWORD, D3DFORMAT*, D3DPOOL);
 typedef HRESULT(WINAPI* PFN_D3DXLoadSurfaceFromSurface)(LPDIRECT3DSURFACE9,
     const PALETTEENTRY*, const RECT*, LPDIRECT3DSURFACE9, const PALETTEENTRY*, const RECT*,
     DWORD, D3DCOLOR);
@@ -43,6 +46,7 @@ typedef D3DXMATRIX*(WINAPI* PFN_D3DXMatrixMultiply)(D3DXMATRIX*, const D3DXMATRI
 
 static PFN_D3DXCompileShader pfn_compile_shader = nullptr;
 static PFN_D3DXCreateTexture pfn_create_texture = nullptr;
+static PFN_D3DXCheckTextureRequirements pfn_check_texture_requirements = nullptr;
 static PFN_D3DXLoadSurfaceFromSurface pfn_load_surface_from_surface = nullptr;
 static PFN_D3DXMatrixMultiply pfn_matrix_multiply = nullptr;
 
@@ -53,11 +57,55 @@ static bool d3dx_resolve(HMODULE mod)
         return false;
     pfn_compile_shader = (PFN_D3DXCompileShader)GetProcAddress(mod, "D3DXCompileShader");
     pfn_create_texture = (PFN_D3DXCreateTexture)GetProcAddress(mod, "D3DXCreateTexture");
+    pfn_check_texture_requirements = (PFN_D3DXCheckTextureRequirements)GetProcAddress(
+        mod, "D3DXCheckTextureRequirements");
     pfn_load_surface_from_surface =
         (PFN_D3DXLoadSurfaceFromSurface)GetProcAddress(mod, "D3DXLoadSurfaceFromSurface");
     pfn_matrix_multiply = (PFN_D3DXMatrixMultiply)GetProcAddress(mod, "D3DXMatrixMultiply");
-    return pfn_compile_shader && pfn_create_texture && pfn_load_surface_from_surface &&
-        pfn_matrix_multiply;
+    return pfn_compile_shader && pfn_create_texture && pfn_check_texture_requirements &&
+        pfn_load_surface_from_surface && pfn_matrix_multiply;
+}
+
+// Direct3DCreate8→9Ex 重定向目标: runner 仍按 IDirect3D9* 使用，Ex 接口继承原接口。
+static IDirect3D9* WINAPI Direct3DCreate9Ex_wrap(UINT sdk)
+{
+    typedef HRESULT(WINAPI* PFN_Direct3DCreate9Ex)(UINT, IDirect3D9Ex**);
+    HMODULE mod = GetModuleHandleA("d3d9.dll");
+    if (!mod)
+        mod = LoadLibraryA("d3d9.dll");
+    PFN_Direct3DCreate9Ex create_ex = mod
+        ? (PFN_Direct3DCreate9Ex)GetProcAddress(mod, "Direct3DCreate9Ex") : nullptr;
+    if (!create_ex)
+        return nullptr;
+    IDirect3D9Ex* ex = nullptr;
+    if (FAILED(create_ex(sdk, &ex)) || !ex)
+        return nullptr;
+    return (IDirect3D9*)ex;
+}
+
+// runner 的 D3DX 全局改指这两个包装: D3D9Ex 不接受 MANAGED 池，单 mip 无 usage 的
+// 纹理改 DEFAULT+DYNAMIC，锁写/采样语义不变；其余参数原样转发。
+static HRESULT WINAPI D3DXCheckTextureRequirements_wrap(IDirect3DDevice9* dev, UINT* width,
+    UINT* height, UINT* levels, DWORD usage, D3DFORMAT* fmt, D3DPOOL pool)
+{
+    if (!pfn_check_texture_requirements)
+        return D3DERR_INVALIDCALL;
+    if (pool == D3DPOOL_MANAGED)
+        pool = D3DPOOL_DEFAULT;
+    return pfn_check_texture_requirements(dev, width, height, levels, usage, fmt, pool);
+}
+
+static HRESULT WINAPI D3DXCreateTexture_wrap(IDirect3DDevice9* dev, UINT width, UINT height,
+    UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DTexture9** out)
+{
+    if (!pfn_create_texture)
+        return D3DERR_INVALIDCALL;
+    if (pool == D3DPOOL_MANAGED && levels == 1 && usage == 0)
+    {
+        usage = D3DUSAGE_DYNAMIC;
+        pool = D3DPOOL_DEFAULT;
+    }
+    return pfn_create_texture(dev, width, height, levels, usage, fmt, pool, out);
 }
 
 HRESULT WINAPI GetDisplayMode(IDirect3DDevice9* dev, D3DDISPLAYMODE* pMode)
@@ -491,7 +539,7 @@ static HRESULT(WINAPI* real_set_texture)(
     IDirect3DDevice9*, DWORD, IDirect3DBaseTexture9*) = nullptr;
 static IDirect3DDevice9* g_white_pixel_dev = nullptr;
 
-// 懒创建 1x1 白像素(MANAGED 池跨设备 Reset 存活); 设备重建后按设备失配自动重建。
+// 懒创建 1x1 白像素; 设备重建后按设备失配自动重建。
 // 用 D3DXCreateTexture+LockRect 而非内嵌 TGA: 保证 RGBA 全 1, 无文件格式歧义
 // (PS 会读到纹理 alpha, 与 FFP 只用顶点 alpha 不同, 必须确保不透明)。
 static void ensure_white_pixel(IDirect3DDevice9* dev)
@@ -504,10 +552,11 @@ static void ensure_white_pixel(IDirect3DDevice9* dev)
     if (!pfn_create_texture)
         return;
     IDirect3DTexture9* t = nullptr;
-    if (FAILED(pfn_create_texture(dev, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &t)))
-        return;   // 设备丢失期创建失败 → 本调用退回透传, 下次再试
+    if (FAILED(pfn_create_texture(dev, 1, 1, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8,
+            D3DPOOL_DEFAULT, &t)))
+        return;   // 设备异常期创建失败 → 本调用退回透传, 下次再试
     D3DLOCKED_RECT lr;
-    if (FAILED(t->LockRect(0, &lr, nullptr, 0)))
+    if (FAILED(t->LockRect(0, &lr, nullptr, D3DLOCK_DISCARD)))
     {
         t->Release();
         return;
@@ -847,7 +896,7 @@ HRESULT WINAPI SetSoftwareVertexProcessing_hook(IDirect3DDevice9* dev, BOOL soft
 // 0x130 是它的 D3D8 源槽, 勿当 D3D9 槽位引用。
 // 其余槽位(30-35/44/46/47/49/51/53/55/57/67/69/75/77/85/
 // 87/89/92/94/96/98/100/102/104/107/109/111/113/115/116)由同一次全表枚举直接读出,
-// 与上述锚点同源。
+// 与上述锚点同源。MANAGED 兼容钩子(23/26/27)见 managed_compat.cpp。
 struct VtHook
 {
     int slot;
@@ -938,6 +987,7 @@ bool gmdx9_install_render_hooks(IDirect3DDevice9* dev)
                 VirtualProtect(&vt[g_vt_hooks[i].slot], sizeof(void*), oldp, &oldp);
             }
         }
+        gmdx9_managed_install_hooks(dev);
         shadow::seed_from_device(dev);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -967,6 +1017,7 @@ void gm80_restore_device_hooks(void)
                 VirtualProtect(&vt[g_vt_hooks[i].slot], sizeof(void*), oldp, &oldp);
             }
         }
+        gmdx9_managed_restore_hooks(dev);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1039,11 +1090,12 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
         D3DCREATE_HARDWARE_VERTEXPROCESSING;
     DWORD bf_used = bf_hw;
 
-    auto res = d3d9->CreateDevice(
+    // D3D9Ex 创建(IDirect3D9Ex::CreateDeviceEx); Ex 设备不随焦点/显示模式切换丢失。
+    auto res = gmdx9_create_device(d3d9,
         Adapter, DeviceType, hFocusWindow, bf_hw, &pp9, ppReturnedDeviceInterface);
     if (FAILED(res) && bf_hw != bf_orig)
     {
-        res = d3d9->CreateDevice(
+        res = gmdx9_create_device(d3d9,
             Adapter, DeviceType, hFocusWindow, bf_orig, &pp9, ppReturnedDeviceInterface);
         bf_used = SUCCEEDED(res) ? bf_orig : bf_hw;
     }
@@ -1154,10 +1206,10 @@ bool gm80_apply_patches(void)
         WriteProcessMemory(proc, (void*)(0x4a1e13), push32, 5, nullptr);
     }
 
-    // Direct3DCreate8→9：8.0 的 D3DCreate@0x484df4 内 `call sub_484DEC`(导入thunk) @0x484dff，
-    // 把 rel32 改指 Direct3DCreate9（基址 0x400000，0x484dff+5=0x484e04）
+    // Direct3DCreate8→9Ex：8.0 的 D3DCreate@0x484df4 内 `call sub_484DEC`(导入thunk) @0x484dff，
+    // 把 rel32 改指插件 Direct3DCreate9Ex 包装（基址 0x400000，0x484dff+5=0x484e04）
     {
-        ptr = (char*)(&Direct3DCreate9) - (0x484e04);
+        ptr = (char*)(&Direct3DCreate9Ex_wrap) - (0x484e04);
         WriteProcessMemory(proc, (void*)(0x484e00), &ptr, 4, nullptr);
     }
 
@@ -1190,7 +1242,7 @@ bool gm80_apply_patches(void)
     ptr = (void*)d3dx9_dll_name;
     WriteProcessMemory(proc, (void*)(0x49a27b + 1), &ptr, 4, nullptr);
 
-    // 写 14 个全局为 D3DX9_43.dll 导出指针。
+    // 写 14 个全局为 D3DX9_43.dll 导出指针; 纹理需求/创建改指 MANAGED 兼容包装。
     {
         HMODULE d3dx9 = load_d3dx9();
         // 本插件自己的 D3DX 调用也取同一份模块的函数指针，避免再链接一份系统 DLL。
@@ -1205,7 +1257,13 @@ bool gm80_apply_patches(void)
         void** dx = (void**)0x593868;
         for (int i = 0; i < 14; i++)
         {
-            void* fn = d3dx9 ? (void*)GetProcAddress(d3dx9, d3dx9_names[i]) : nullptr;
+            void* fn = nullptr;
+            if (i == 11)
+                fn = (void*)&D3DXCheckTextureRequirements_wrap;
+            else if (i == 12)
+                fn = (void*)&D3DXCreateTexture_wrap;
+            else
+                fn = d3dx9 ? (void*)GetProcAddress(d3dx9, d3dx9_names[i]) : nullptr;
             WriteProcessMemory(proc, (void*)(0x593868 + i * 4), &fn, 4, nullptr);
         }
     }
@@ -1545,7 +1603,7 @@ bool gm80_apply_patches(void)
     ptr = (char*)(&func) - (addr + 5);                                                   \
     WriteProcessMemory(proc, (void*)(addr + 1), &ptr, 4, nullptr);
 
-    // 设备丢失恢复 = ResetDevice 钩子整设备重建(d3d9_recovery.cpp); 卸载安全 = gm80_restore_reset_hook() 恢复 vtable。
+    // 设备生命周期 = d3d9_recovery.cpp(Reset 钩子 + D3D9Ex 重建); 卸载安全 = gm80_restore_reset_hook() 恢复 vtable。
 
     // 数学 FPU trampoline 不需要: CreateDevice 带 D3DCREATE_FPU_PRESERVE, precision 不受影响。
 
