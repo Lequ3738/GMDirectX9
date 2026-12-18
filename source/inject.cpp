@@ -2,6 +2,7 @@
 #include "d3d9_recovery.h"
 #include "managed_compat.h"
 #include "state_shadow.h"
+#include "surface_depth.h"
 
 extern IDirect3DTexture9* white_pixel = nullptr;
 extern D3DPRESENT_PARAMETERS* present_params;
@@ -130,7 +131,8 @@ HRESULT WINAPI SetRenderTarget(IDirect3DDevice9* dev, IDirect3DSurface9* pRender
     IDirect3DSurface9* pNewZStencil)
 {
     HRESULT hr = dev->SetRenderTarget(0, pRenderTarget);
-    if (SUCCEEDED(hr)) hr = dev->SetDepthStencilSurface(pNewZStencil);
+    if (SUCCEEDED(hr) && pNewZStencil)
+        hr = dev->SetDepthStencilSurface(pNewZStencil);
     return hr;
 }
 
@@ -693,6 +695,7 @@ HRESULT WINAPI Clear_hook(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rec
     DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
     gmdx9_fire_flush();
+    gmdx9_surface_depth_adjust_clear(dev, &flags, &z);
     return real_clear(dev, count, rects, flags, color, z, stencil);
 }
 
@@ -701,13 +704,18 @@ HRESULT WINAPI Clear_hook(IDirect3DDevice9* dev, DWORD count, const D3DRECT* rec
 HRESULT WINAPI SetRenderTarget_vt(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface)
 {
     gmdx9_fire_flush();
-    return real_set_render_target_vt(dev, index, surface);
+    HRESULT hr = real_set_render_target_vt(dev, index, surface);
+    if (SUCCEEDED(hr) && index == 0)
+        gmdx9_surface_depth_on_render_target(dev, surface);
+    return hr;
 }
 
 HRESULT WINAPI SetDepthStencilSurface_hook(IDirect3DDevice9* dev, IDirect3DSurface9* surface)
 {
     gmdx9_fire_flush();
-    return real_set_depth_stencil(dev, surface);
+    HRESULT hr = real_set_depth_stencil(dev, surface);
+    gmdx9_surface_depth_on_depth_set(dev, surface, hr);
+    return hr;
 }
 
 HRESULT WINAPI EndScene_hook(IDirect3DDevice9* dev)
@@ -1109,6 +1117,7 @@ HRESULT WINAPI CreateDevice(IDirect3D9* d3d9, UINT Adapter, D3DDEVTYPE DeviceTyp
         // SetTexture 白像素兜底钩子(vt[65]) + flush 六槽钩子:
         // 每个新设备对象都要重装; recovery 重建路径的 gmdx9_install_device_hooks 同调。
         gmdx9_install_render_hooks(*ppReturnedDeviceInterface);
+        gmdx9_surface_depth_on_device_created(*ppReturnedDeviceInterface, d3d9, Adapter);
         // CheckDeviceMultiSampleType 接管: D3D 对象 vtable 槽 0x2C → 包装(补 pQualityLevels)。
         if (!real_check_ms)
         {
@@ -1611,6 +1620,9 @@ bool gm80_apply_patches(void)
 
     // screen_wait_vsync 的 DirectDraw 消隐等待换成 DWM 合成等待(见函数上方说明)
     gm80_hook_wait_vsync(proc);
+
+    // 表面深度：INNER_surface_free 入口挂清理钩
+    gmdx9_surface_depth_install_runner_hooks();
 
     FlushInstructionCache(proc, nullptr, 0);
 

@@ -13,6 +13,7 @@
 #endif
 #include "../source/d3d9_recovery.h"
 #include "../source/managed_compat.h"
+#include "../source/surface_depth.h"
 #include "d3dx9.h"
 #include <stdio.h>
 #include <string.h>
@@ -667,6 +668,125 @@ int main()
             dev3->Release();
         }
         if (ex3) ex3->Release();
+    }
+
+    // ---------- 层 4: 表面深度缓冲 ----------
+    printf("-- 层4 表面深度缓冲 --\n");
+    {
+        IDirect3D9Ex* ex4 = nullptr;
+        IDirect3DDevice9* dev4 = nullptr;
+        if (SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, &ex4)) && ex4)
+        {
+            D3DPRESENT_PARAMETERS pp4 = {};
+            pp4.BackBufferWidth = 64;
+            pp4.BackBufferHeight = 64;
+            pp4.BackBufferFormat = D3DFMT_A8R8G8B8;
+            pp4.SwapEffect = D3DSWAPEFFECT_COPY;
+            pp4.Windowed = TRUE;
+            pp4.hDeviceWindow = wnd;
+            pp4.EnableAutoDepthStencil = TRUE;
+            pp4.AutoDepthStencilFormat = D3DFMT_D24S8;
+            pp4.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+            gmdx9_create_device((IDirect3D9*)ex4, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd,
+                D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE, &pp4, &dev4);
+        }
+        CHECK(dev4 != nullptr, "D0 深度测试设备创建");
+        if (dev4)
+        {
+            const gmdx9_surface_depth_api_v1* sd = gmdx9_surface_depth_api();
+            CHECK(sd && sd->size == sizeof(*sd) && sd->version == 1, "D1 深度 API 导出");
+
+            gmdx9_surface_depth_on_device_created(dev4, (IDirect3D9*)ex4, D3DADAPTER_DEFAULT);
+
+            IDirect3DTexture9* rtTex = nullptr;
+            IDirect3DSurface9* rt = nullptr;
+            HRESULT hrt = dev4->CreateTexture(64, 64, 1, D3DUSAGE_RENDERTARGET,
+                D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &rtTex, nullptr);
+            if (SUCCEEDED(hrt) && rtTex) rtTex->GetSurfaceLevel(0, &rt);
+            CHECK(rt != nullptr, "D2 表面 RT 创建");
+
+            if (rt)
+            {
+                CHECK(gmdx9_surface_depth_test_enable(0, rt, 64, 64), "D3 表面启用深度");
+                CHECK(sd->get_enabled(0), "D3b get_enabled 为真");
+
+                gmdx9_surface_depth_info info = {};
+                bool q = sd->query(0, &info);
+                printf("  [INFO] D4 深度格式 kind=%lu fmt=%lu w=%u h=%u\n",
+                    (unsigned long)info.kind, (unsigned long)info.format,
+                    (unsigned)info.width, (unsigned)info.height);
+                CHECK(q && info.width == 64 && info.height == 64, "D4 query 尺寸");
+                if (info.kind == GMDX9_DEPTH_TEXTURE)
+                {
+                    CHECK(info.sampleable && sd->get_texture(0) != nullptr,
+                        "D5 硬件深度纹理可采样");
+                }
+                else
+                {
+                    CHECK(info.kind == GMDX9_DEPTH_LOCKABLE && info.readable,
+                        "D5 无硬件格式时回退可锁深度面");
+                }
+
+                dev4->SetRenderTarget(0, rt);
+                gmdx9_surface_depth_on_render_target(dev4, rt);
+                DWORD flags = D3DCLEAR_TARGET;
+                float z = 0.0f;
+                gmdx9_surface_depth_adjust_clear(dev4, &flags, &z);
+                CHECK(flags == (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER) && z == 1.0f,
+                    "D6 带深度表面 draw_clear 自动补清 Z 且 z=1");
+
+                // 强制可锁路径，验证读回值
+                sd->disable(0);
+                gmdx9_surface_depth_test_force_lockable(true);
+                CHECK(gmdx9_surface_depth_test_enable(0, rt, 64, 64), "D7 强制可锁路径启用");
+                gmdx9_surface_depth_info li = {};
+                sd->query(0, &li);
+                CHECK(li.kind == GMDX9_DEPTH_LOCKABLE && li.readable && !li.sampleable,
+                    "D7b 可锁深度面标记");
+                gmdx9_surface_depth_on_render_target(dev4, rt);
+                HRESULT hclr = dev4->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 0.25f, 0);
+                float buf[64 * 64] = {};
+                bool rok = SUCCEEDED(hclr) && sd->read(0, buf, 64 * 4, nullptr);
+                bool allok = rok;
+                for (int i = 0; i < 64 * 64 && allok; ++i)
+                    if (buf[i] < 0.24f || buf[i] > 0.26f) allok = false;
+                CHECK(allok, "D8 可锁深度面 LockRect 读回 0.25");
+                gmdx9_surface_depth_test_force_lockable(false);
+
+                sd->disable(0);
+                CHECK(!sd->get_enabled(0), "D9 disable 后 get_enabled 为假");
+
+                IDirect3DSurface9* bb = nullptr;
+                dev4->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+                if (bb)
+                {
+                    dev4->SetRenderTarget(0, bb);
+                    gmdx9_surface_depth_on_render_target(dev4, bb);
+                    IDirect3DSurface9* curds = nullptr;
+                    HRESULT hgds = dev4->GetDepthStencilSurface(&curds);
+                    CHECK(SUCCEEDED(hgds) && curds != nullptr, "D10 回主屏恢复自动深度面");
+                    if (curds) curds->Release();
+                    DWORD f2 = D3DCLEAR_TARGET;
+                    float z2 = 0.0f;
+                    gmdx9_surface_depth_adjust_clear(dev4, &f2, &z2);
+                    CHECK(f2 == D3DCLEAR_TARGET, "D11 主屏 draw_clear 不自动补清 Z");
+                    bb->Release();
+                }
+
+                CHECK(gmdx9_surface_depth_test_enable(1, rt, 64, 64), "D12 表面 1 启用深度");
+                gmdx9_surface_depth_on_surface_free(1);
+                CHECK(!sd->get_enabled(1), "D13 surface_free 清理深度表");
+
+                DWORD g0 = sd->generation();
+                gmdx9_surface_depth_on_device_created(dev4, (IDirect3D9*)ex4, D3DADAPTER_DEFAULT);
+                CHECK(sd->generation() == g0 + 1, "D14 设备重建 generation 递增");
+            }
+            if (rt) rt->Release();
+            if (rtTex) rtTex->Release();
+            gmdx9_surface_depth_test_shutdown();
+            dev4->Release();
+        }
+        if (ex4) ex4->Release();
     }
     DestroyWindow(wnd);
 

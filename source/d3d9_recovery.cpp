@@ -1,6 +1,7 @@
 #include "d3d9_recovery.h"
 #include "main.h"
 #include "state_shadow.h"
+#include "surface_depth.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -357,6 +358,7 @@ static HRESULT gmdx9_recreate_device(void)
         }
         recovery_publish_runner_device(job.dev, job.d3d9);
         gmdx9_install_device_hooks(job.dev);
+        gmdx9_surface_depth_on_device_created(job.dev, job.d3d9, g_adapter);
         // post 回调与成功锚点先于旧对象释放: 旧对象可能来自已中毒的 d3d9 模块,
         // Release 自身可能 AV; 异常穿透外层 __except 会跳过 fire_reset_post,
         // 让注册方(GMGraphic)攥着已死资源运行。关键状态全部落定后再释放。

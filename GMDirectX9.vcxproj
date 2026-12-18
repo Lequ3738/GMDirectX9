@@ -104,6 +104,7 @@
     <ClInclude Include="source\main.h" />
     <ClInclude Include="source\managed_compat.h" />
     <ClInclude Include="source\state_shadow.h" />
+    <ClInclude Include="source\surface_depth.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp" />
@@ -113,6 +114,7 @@
     <ClCompile Include="source\inject.cpp" />
     <ClCompile Include="source\managed_compat.cpp" />
     <ClCompile Include="source\state_shadow.cpp" />
+    <ClCompile Include="source\surface_depth.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

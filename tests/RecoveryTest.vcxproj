@@ -75,6 +75,7 @@
     <ClCompile Include="..\source\patch_support.cpp" />
     <ClCompile Include="..\source\managed_compat.cpp" />
     <ClCompile Include="..\source\state_shadow.cpp" />
+    <ClCompile Include="..\source\surface_depth.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
