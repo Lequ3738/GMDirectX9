@@ -3,6 +3,8 @@
 #include "managed_compat.h"
 #include "state_shadow.h"
 #include "surface_depth.h"
+#include <filesystem>
+#include <string>
 
 extern IDirect3DTexture9* white_pixel = nullptr;
 extern D3DPRESENT_PARAMETERS* present_params;
@@ -13,22 +15,21 @@ D3DCAPS9 d3d_caps;
 // 改指这个插件字符串，runner 就会加载 D3DX9_43.dll（插件随扩展分发）。
 static const char d3dx9_dll_name[] = "\\D3DX9_43.dll";
 
-// D3DX9_43.dll 的来源。
-//
-// 定义 GMDX9_PLUGINS_DIR（编译期烧入具体目录）= 专供某个工程的构建：直接按绝对路径
-// 加载工作区那一份，exe 尾部不必内嵌副本。
-// 未定义 = 通用构建：走标准 DLL 搜索，由 gex 随扩展分发 D3DX9_43.dll。
-//
-// 走编译期常量是必须的：apply_patches 跑在 DllMain，那时进程的当前目录和 exe 目录
-// 都还在 %TEMP%\gm_ttt_NNN\gmdx9\，相对路径解析不到工程目录。
+// D3DX9_43.dll 的来源：当前工作目录（游戏根目录）下的
+// Data\Resources\Plugins\D3DX9_43.dll；找不到时退回标准 DLL 搜索。
 static HMODULE load_d3dx9(void)
 {
-#ifdef GMDX9_PLUGINS_DIR
-    return LoadLibraryA(GMDX9_PLUGINS_DIR "D3DX9_43.dll");
-#else
+    std::error_code ec;
+    std::filesystem::path base = std::filesystem::current_path(ec);
+    if (!ec)
+    {
+        std::string path = (base / "Data" / "Resources" / "Plugins" / "D3DX9_43.dll").string();
+        HMODULE mod = LoadLibraryA(path.c_str());
+        if (mod)
+            return mod;
+    }
     HMODULE mod = GetModuleHandleA("D3DX9_43.dll");
     return mod ? mod : LoadLibraryA("D3DX9_43.dll");
-#endif
 }
 
 // D3DX API 全部走运行期 GetProcAddress，不链接 d3dx9.lib。
